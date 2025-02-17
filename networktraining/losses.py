@@ -15,9 +15,8 @@ from scipy.ndimage import distance_transform_edt
 from graph_from_skeleton.utils import *
 from graph_from_skeleton.graph_from_skeleton import graph_from_skeleton
 import cv2
-from skimage.morphology import disk
-from skimage.morphology import skeletonize
-import cv2
+from skimage.morphology import disk, skeletonize
+from utils.dataloader_helper import loss_crop_graph
 
 __all__ = ["CrossEntropyLoss"]
 device = "cuda"
@@ -42,6 +41,198 @@ class CrossEntropyLoss(nn.Module):
             loss *= weights
 
         return loss.mean()
+
+
+
+class DijkstraLoss_v4(nn.Module):
+    def __init__(self, window_size=128):
+        super().__init__()
+        self.window_size = window_size
+
+    def visualize_paths(self, ground_truth_image, prediction_image, ground_truth_path, predicted_path, start_point, end_point, ground_truth_cost, predicted_cost, save_path="shortest_paths_visualization.png"):
+        """
+        Visualize the shortest paths on ground truth and prediction, and display the costs.
+        """
+        plt.figure(figsize=(12, 6))
+
+        # Plot shortest path on ground truth
+        plt.subplot(1, 2, 1)
+        plt.imshow(ground_truth_image, cmap='viridis')
+        for point in ground_truth_path:
+            plt.plot(point[1], point[0], 'r.', markersize=2)  # Ground truth path
+        plt.scatter([start_point[1], end_point[1]], [start_point[0], end_point[0]], c='blue', label='Endpoints')
+        plt.title("Shortest Path on Ground Truth")
+        plt.colorbar()
+        plt.legend()
+
+        # Add cost under the plot
+        plt.figtext(0.3, 0.06, f"Cost: {ground_truth_cost:.2f} len: {len(ground_truth_path):.2f}", ha="center", fontsize=12)
+
+        # Plot shortest path on prediction
+        plt.subplot(1, 2, 2)
+        plt.imshow(prediction_image, cmap='viridis')
+        for point in predicted_path:
+            plt.plot(point[1], point[0], 'r.', markersize=2)  # Predicted path
+        plt.scatter([start_point[1], end_point[1]], [start_point[0], end_point[0]], c='red', label='Endpoints')
+        plt.title("Shortest Path on Prediction")
+        plt.colorbar()
+        plt.legend()
+
+        # Add cost under the plot
+        plt.figtext(0.7, 0.06, f"Cost: {predicted_cost:.2f} len: {len(predicted_path):.2f}", ha="center", fontsize=12)
+
+        plt.tight_layout()
+        # plt.savefig(save_path)
+        # plt.close()
+        plt.show()
+
+    def find_min_in_radius(self, array: np.ndarray, center: tuple, radius: float):
+        """
+        Finds the coordinates of the minimum value inside a given radius from a center point.
+        Uses skimage.morphology.disk for efficiency and adds visualization.
+        """
+        x0, y0 = center
+        height, width = array.shape
+
+        y_min, y_max = max(0, y0 - int(radius)), min(height, y0 + int(radius) + 1)
+        x_min, x_max = max(0, x0 - int(radius)), min(width, x0 + int(radius) + 1)
+
+        sub_image = array[y_min:y_max, x_min:x_max]
+
+        disk_mask = disk(radius)
+        mask_size = disk_mask.shape[0]
+
+        mask_y, mask_x = min(mask_size, sub_image.shape[0]), min(mask_size, sub_image.shape[1])
+        disk_mask = disk_mask[:mask_y, :mask_x]
+
+        masked_values = np.where(disk_mask, sub_image, np.inf)
+
+        if len(masked_values) != 0:
+            min_idx = np.unravel_index(np.argmin(masked_values), masked_values.shape)
+        else: 
+            min_idx = (0,0)
+
+        min_coords = (y_min + min_idx[0], x_min + min_idx[1])
+        return min_coords
+
+
+    def short_loss(self, cost_tensor, pred_cost_map, ground_truth, start_point, end_point, dilation_radius=20, visualize=True):
+        """
+        Compute the short loss and visualize the shortest paths for both gt and pred.
+        """
+
+        dilated_image = np.zeros_like(ground_truth, dtype=np.uint8)
+        # print(start_point)
+        # import matplotlib.pyplot as plt 
+        # plt.imshow(dilated_image)
+        # plt.show()
+
+        cv2.line(dilated_image, start_point, end_point, color=1, thickness=dilation_radius)
+
+        pred_cost_map = 20 - pred_cost_map
+        dilated_image = dilated_image * pred_cost_map
+        dilated_image = 20 - dilated_image
+        dilated_image = np.where(dilated_image == 20, float('inf'), dilated_image)
+        path_cost = torch.tensor(0.0, requires_grad=True).to(device)
+        
+        start_refined = self.find_min_in_radius(dilated_image, start_point, radius=5)
+        end_refined = self.find_min_in_radius(dilated_image, end_point, radius=5)
+
+
+        dilated_image = np.maximum(dilated_image, 0) + 0.00001
+        
+        try:
+
+            path_coords, _ = skimage.graph.route_through_array(
+                dilated_image, start=start_refined, end=end_refined, fully_connected=True, geometric=True)
+
+            path_viz = path_coords
+            path_coords = np.transpose(np.array(path_coords), (1, 0))
+            path_cost = torch.sum(cost_tensor[path_coords[0], path_coords[1]] ** 2).to(device)
+
+            if visualize:
+                self.visualize_paths(ground_truth, dilated_image, [(0,0)], path_viz, start_refined, end_refined, 0, path_cost)
+
+            return path_cost
+        except Exception as e:
+            self.visualize_paths(ground_truth, dilated_image, [(0,0)], [(0,0)], start_refined, end_refined, 0, path_cost)
+
+            return path_cost
+
+    def forward(self, predictions, ground_truths, complete_graphs):
+        
+        batch_size = predictions.size(0)
+
+        total_loss = 0.0
+
+
+        for b in range(batch_size):
+
+            full_prediction_map = predictions[b, 0]
+            full_ground_truth_mask = ground_truths[b, 0].detach().cpu().numpy()
+            complete_graph = complete_graphs[b]
+
+            # from utils.dataloader_helper import plot_image_graph
+            # plot_image_graph(full_ground_truth_mask, complete_graph)
+
+            assert ground_truths.shape[-1] % self.window_size == 0, "shape must be divisible by window size"
+            num_windows_height = ground_truths.shape[-2] // self.window_size
+            num_windows_width = ground_truths.shape[-1] // self.window_size
+
+            crop_loss_sum = 0.0
+
+            for i in range(num_windows_height):
+                for j in range(num_windows_width):
+                    window_pred = full_prediction_map[i * full_prediction_map.shape[0] // num_windows_height:(i + 1) * full_prediction_map.shape[0] // num_windows_height, :]
+                    window_pred = window_pred[:, j * full_prediction_map.shape[1] // num_windows_width:(j + 1) * full_prediction_map.shape[1] // num_windows_width]
+                    window_gt = full_ground_truth_mask[i * full_prediction_map.shape[0] // num_windows_height:(i + 1) * full_prediction_map.shape[0] // num_windows_height, :]
+                    window_gt = 1 - window_gt[:, j * full_prediction_map.shape[1] // num_windows_width:(j + 1) * full_prediction_map.shape[1] // num_windows_width]
+
+                    graph = loss_crop_graph(complete_graph,
+                                        xmin=i * full_prediction_map.shape[0] // num_windows_height,
+                                        ymin=j * full_prediction_map.shape[1] // num_windows_width,
+                                        xmax=(i + 1) * full_prediction_map.shape[0] // num_windows_height,
+                                        ymax=(j + 1) * full_prediction_map.shape[1] // num_windows_width, to_int=True)
+                    
+                    # from utils.dataloader_helper import plot_image_graph
+                    # plot_image_graph(window_gt, graph)
+
+                    edges = list(graph.edges())
+
+                    window_loss = 0.0
+                    while list(graph.edges()):
+                        edges = list(graph.edges())
+                        edge = random.choice(edges)
+                        node_idx1 = edge[0]
+                        node_idx2 = edge[1]
+
+                        node1 = list(graph.nodes)[node_idx1]
+                        node2 = list(graph.nodes)[node_idx2]
+
+                        node1_pos = graph.nodes()[node1]['pos']
+                        node2_pos = graph.nodes()[node2]['pos']
+
+                        # target_point1 = (node1_pos[1], node1_pos[0])
+                        # target_point2 = (node2_pos[1], node2_pos[0])
+
+                        single_loss = self.short_loss(
+                            window_pred,
+                            window_pred.detach().cpu().numpy(),
+                            window_gt,
+                            node1_pos,
+                            node2_pos,
+                            dilation_radius=10,
+                        )
+
+                        graph.remove_edge(*edge)
+                        window_loss += single_loss
+                    crop_loss_sum += window_loss
+            total_loss += crop_loss_sum
+        return total_loss / batch_size if batch_size > 0 else 0
+
+
+
+
 
 class DijkstraLoss_v3(nn.Module):
     def __init__(self, window_size=128):

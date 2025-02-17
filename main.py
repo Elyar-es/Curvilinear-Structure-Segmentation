@@ -4,18 +4,21 @@ import time
 import argparse
 import logging
 from shutil import copyfile
-import wandb
 import torch
 import numpy as np
 import torch.optim as optim
 from torch.utils.data import DataLoader
-from dataloaders.general_dataset import GeneralDataset
+import wandb
 import networktraining as nt
 import topoloss4neurons
 from topoloss4neurons.networks import UNet
-import logging
+from graph_from_skeleton.utils import txt_to_graph, oversampling_graph, make_graph
+from graph_from_skeleton.graph_from_skeleton import graph_from_skeleton
+from topoloss4neurons.scores.toolong_tooshort_score import toolong_tooshort_score, create_graph
+from topoloss4neurons.scores.apls.apls import *
+from skimage.morphology import skeletonize
 
-save_types = ['best_loss', 'best_quality', 'last', 'checkpoint_fold']
+save_types = ['best_loss', 'best_quality', 'best_apls', 'best_tls', 'last', 'checkpoint_fold']
 
 # ---------------------------
 # Merge configuration dictionaries
@@ -83,6 +86,10 @@ class Trainer:
         self.fold = fold
         self.bestqual = 0.0
         self.bestqual_epoch = 0
+        self.bestapls = 0.0
+        self.bestapls_epoch = 0
+        self.best_tls = 0.0
+        self.best_tls_epoch = 0
         self.save_types = save_types
         self.config = config
         self.out_channels = out_channels
@@ -104,6 +111,8 @@ class Trainer:
             "scheduler_state": self.scheduler.state_dict() if self.scheduler is not None else None,
             "bestqual": self.bestqual,
             "scaler_state": self.scaler.state_dict() if self.use_amp else None,
+            "bestapls": self.bestapls,
+            "best_tls": self.best_tls,
         }
         save_path = os.path.join(self.checkpoint_dir, save_type if '.pth' in save_type else f"{save_type}.pth")
         torch.save(state, save_path)
@@ -148,16 +157,15 @@ class Trainer:
             self.optimizer.zero_grad()
             with torch.amp.autocast("cuda" if torch.cuda.is_available() else "cpu", enabled=self.use_amp):
                 images = batch["image"].to(self.device)
-                # logger.warning(f'image shape: {images.shape}')
-                # logger.warning(f'image type: {type(images)}')
                 labels = batch["distance"].to(self.device)
+                graphs = [txt_to_graph(g) for g in batch["graph"]]
                 pred = self.model(images)
                 if pred.shape[1] == 1:
                     labels = labels.unsqueeze(1)
                 data_point_count += labels.shape[0]
                 loss1 = self.loss_function1(pred, labels)
                 if epoch > self.training_initial_epoch_custom_loss:
-                    loss2 = self.malis_lr * self.loss_function2(pred, (labels == 0).float())
+                    loss2 = self.malis_lr * self.loss_function2(pred, (labels == 0).float(), graphs)
                     loss = loss1 + loss2
                     losses2.append(loss2.item())
                 else:
@@ -174,7 +182,6 @@ class Trainer:
                 logger.info(f"Fold {self.fold} Epoch [{epoch+1}/{self.num_epochs}] Batch [{batch_idx+1}/{len(self.train_loader)}] "
                             f"Loss: {loss.item():.4f} (loss_mse: {loss1_val:.4f}, loss_malis: {loss2_val:.4f})")
 
-        # logger.warning(f"Training data_point_count: {data_point_count}")
         epoch_loss = np.mean(losses)
         elapsed = time.time() - start_time
         logger.info(f"Fold {self.fold} Epoch {epoch+1} Training Loss: {epoch_loss:.4f}, Loss1: {np.mean(losses1):.4f}, Loss2: {np.mean(losses2):.4f}, Time: {elapsed:.2f}s")
@@ -191,28 +198,42 @@ class Trainer:
         def process_chunk(chunk):
             pred = self.model(chunk)
             return pred
-        
+
         if vt_type == "valid":
             data_loader = self.val_loader
         elif vt_type == "test":
             data_loader = self.test_loader
         else:
             raise ValueError(f"Invalid vt_type: {vt_type}")
+            
         self.model.eval()
         output_valid = os.path.join(self.output_path, "output_valid")
         nt.mkdir(output_valid)
         losses = []
         preds = []
-        scores = {"dice": [], "f1": [], "precision": [], "recall": []}
+        scores = {
+            "dice": [],
+            "f1": [],
+            "precision": [],
+            "recall": [],
+            "apls": [],
+            "tcor": [],
+            "tshr": [],
+            "tlng": [],
+            "tinf": []
+        }
+        
         logger.info(f"Fold {self.fold} Epoch {epoch+1} Validation")
         with torch.no_grad():
             with torch.amp.autocast("cuda" if torch.cuda.is_available() else "cpu", enabled=self.use_amp):
                 for ib, batch in enumerate(data_loader):
                     images = batch["image"]
                     labels = batch["distance"]
+                    skeletons = batch["skeleton"]
+                    gt_graphs = [txt_to_graph(g) for g in batch["graph"]]
+                        
                     for image_ind, (image, label) in enumerate(zip(images, labels)):
-                        print(image.shape)
-                        if len(image.shape)==3:
+                        if len(image.shape) == 3:
                             image = image.unsqueeze(0)
                             label = label.unsqueeze(0)
                         image_i = image.to(self.device)
@@ -221,17 +242,54 @@ class Trainer:
                         pred = nt.process_in_chuncks(
                             image_i, pred, process_chunk, self.crop_size, self.margin_size
                         )
+                        
                         loss = self.loss_function1(pred.to(self.device), label.to(self.device))
                         losses.append(loss.item())
+                        
                         pred_np = nt.from_torch(pred)
                         preds.append(pred_np)
                         label_np = nt.from_torch(label)
+                        
                         label_mask = label_np == 0
                         pred_mask = pred_np < 2
-                        corr, comp, qual = topoloss4neurons.correctness_completeness_quality(pred_mask, label_mask, label_np, slack=3)
+
+                        corr, comp, qual = topoloss4neurons.correctness_completeness_quality(
+                            pred_mask, label_mask, label_np, slack=self.config.correctness_slack
+                        )
+
+                        # ===== APLS Calculation =====
+                        # try:
+                        #     pred_skeleton = skeletonize(pred_mask.astype(bool))
+                        #     pred_graph = graph_from_skeleton(pred_skeleton, angle_range=self.config.graph_angle_range)
+                        #
+                        #     gt_skeleton = skeletons[image_ind]
+                        #     gt_graph = graph_from_skeleton(gt_skeleton, angle_range=self.config.graph_angle_range)
+                        #
+                        #     results = apls(ground_truth=gt_geojson, predicted=pred_geojson, matching_distance=5, length_deviation=0.15)
+                        #     apls_score = results['apls_score']
+                        #     print(f"APLS Score: {apls_score}")
+                        # except Exception as e:
+                        #     logger.warning(f"APLS computation failed: {e}")
+                        #     apls_score = 0
+                        #
+                        # ===== TLS Calculation =====
+                        # try:
+                        #     graph_pred_t = create_graph(pred_mask)
+                        #     tot, correct, tooshort, toolong, infeasible, res = toolong_tooshort_score(
+                        #         gt_graph_path, graph_pred_t, radius_match=5, length_deviation=0.15
+                        #     )
+                        # except Exception as e:
+                        #     logger.warning(f"TLS computation failed: {e}")
+                        #     correct = tooshort = toolong = infeasible = 0
+
                         scores["precision"].append(corr)
                         scores["recall"].append(comp)
                         scores["f1"].append(qual)
+                        # scores["apls"].append(apls_score)
+                        # scores["tcor"].append(correct)
+                        # scores["tshr"].append(tooshort)
+                        # scores["tlng"].append(toolong)
+                        # scores["tinf"].append(infeasible)
 
                         if epoch % self.save_every == 0 or epoch == 50:
                             np.save(os.path.join(output_valid, f"pred_batch_{ib}_image_{image_ind}_epoch_{epoch}.npy"), pred_np)
@@ -240,6 +298,7 @@ class Trainer:
         pre_total = np.mean(scores["precision"])
         rec_total = np.mean(scores["recall"])
         qual_total = np.mean(scores["f1"])
+        
         logger.info(f"\tPrecision: {pre_total}")
         logger.info(f"\tRecall: {rec_total}")
         logger.info(f"\tQuality: {qual_total}")
@@ -249,7 +308,6 @@ class Trainer:
                 np.save(os.path.join(output_valid, f"pred_patch_{ip}_bestqual.npy"), pred)
             self.bestqual_epoch = epoch
             self.save_checkpoint(epoch, save_type='best_quality')
-            # Update wandb summary with best quality so far.
             wandb.run.summary["best_quality"] = self.bestqual
             wandb.run.summary["best_quality_epoch"] = epoch + 1
 
@@ -258,24 +316,48 @@ class Trainer:
         logger.info(f"\tMean prec/rec: {pre_total:0.3f}/{rec_total:0.3f}")
         logger.info(f"\tMean f1: {qual_total:0.3f}")
         logger.info(f"\tPercentile losses: {np.percentile(losses, [0, 25, 50, 75, 100])}")
-        logger.info(f"Best qual is {self.bestqual} in epoch {self.bestqual_epoch}")
+
+        mean_apls = np.mean(scores["apls"])
+        mean_tcor = np.mean(scores["tcor"])
+        mean_tshr = np.mean(scores["tshr"])
+        mean_tlng = np.mean(scores["tlng"])
+        mean_tinf = np.mean(scores["tinf"])
+        
+        logger.info(f"\tMean APLS: {mean_apls:.4f}")
+        logger.info(f"\tTLS Metrics - Correct: {mean_tcor:.4f}, Too Short: {mean_tshr:.4f}, Too Long: {mean_tlng:.4f}, Infeasible: {mean_tinf:.4f}")
+
+        if mean_apls > self.bestapls:
+            self.bestapls = mean_apls
+            self.bestapls_epoch = epoch
+            self.save_checkpoint(epoch, save_type='best_apls')
+            wandb.run.summary["best_apls"] = self.bestapls
+            wandb.run.summary["best_apls_epoch"] = epoch + 1
+
+        if mean_tcor > self.best_tls:
+            self.best_tls = mean_tcor
+            self.best_tls_epoch = epoch
+            self.save_checkpoint(epoch, save_type='best_tls')
+            wandb.run.summary["best_tls"] = self.best_tls
+            wandb.run.summary["best_tls_epoch"] = epoch + 1
 
         wandb.log({
             "val_loss": mean_loss,
             "val_precision": pre_total,
             "val_recall": rec_total,
             "val_f1": qual_total,
+            "val_apls": mean_apls,
+            "val_tls_correct": mean_tcor,
+            "val_tls_tooshort": mean_tshr,
+            "val_tls_toolong": mean_tlng,
+            "val_tls_infeasible": mean_tinf,
             "epoch": epoch,
             "fold": self.fold
         })
 
-        # Log a sample prediction image (if available)
         if epoch % self.save_every == 0 and len(preds) > 0:
-            # Normalize prediction for display (adjust if necessary)
             sample_pred = preds[0]
             if sample_pred.ndim == 2:
-                # Convert to RGB by stacking (or adjust colormap in wandb.Image)
-                sample_pred = np.stack([sample_pred]*3, axis=-1)
+                sample_pred = np.stack([sample_pred] * 3, axis=-1)
             wandb.log({"example_prediction": wandb.Image(sample_pred, caption=f"Fold {self.fold} Epoch {epoch+1}")})
 
         return {"loss": mean_loss,
@@ -292,9 +374,10 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("--config_file", type=str, default="config.yaml")
     parser.add_argument("--resume", type=str, choices=save_types, default="last")
-    # New argument to select training order:
     parser.add_argument("--training_order", type=str, choices=["epoch_by_epoch", "fold_by_fold"],
                         default="fold_by_fold", help="Choose training order: 'epoch_by_epoch' (all folds per epoch) or 'fold_by_fold' (complete training for one fold before next)")
+    # Added argument to enable wandb logging
+    parser.add_argument("--wandb_enable", action="store_true", help="Enable wandb logging")
     args, _ = parser.parse_known_args()
 
     config_full = nt.yaml_read(args.config_file)
@@ -309,8 +392,33 @@ if __name__ == "__main__":
         
     logger = logging.getLogger(__name__)
     nt.config_logger(os.path.join(args.output_path, "main.log"))
-    wandb.login(key=args.wandb_api)
-
+    
+    # Enable wandb only if args.wandb_enable is True.
+    if args.wandb_enable:
+        wandb.login(key=args.wandb_api)
+    else:
+        # Create a dummy wandb class so that calls to wandb.log, wandb.init, etc. do nothing.
+        class DummyRun:
+            def __init__(self):
+                self.summary = {}
+        dummy_run = DummyRun()
+        class DummyWandb:
+            def log(self, *args, **kwargs):
+                pass
+            def init(self, *args, **kwargs):
+                return self
+            def finish(self):
+                pass
+            def define_metric(self, *args, **kwargs):
+                pass
+            def watch(self, *args, **kwargs):
+                pass
+            @property
+            def run(self):
+                return dummy_run
+            def Image(self, image, caption=""):
+                return image
+        wandb = DummyWandb()
 
     trainers = {}
     for fold_idx in range(args.num_folds):
@@ -320,15 +428,20 @@ if __name__ == "__main__":
         logger.info(f"Starting fold {fold_idx} at {fold_output_dir}")
 
         run = wandb.init(project=args.wandb_project, config=vars(args), group="cross_validation", name=f"fold_{fold_idx}")
-        # Define metric summaries for easier tracking in the dashboard.
         wandb.define_metric("train_loss", summary="min")
         wandb.define_metric("val_loss", summary="min")
         wandb.define_metric("val_precision", summary="max")
         wandb.define_metric("val_recall", summary="max")
         wandb.define_metric("val_f1", summary="max")
-        
-        # Create datasets and dataloaders.
+        wandb.define_metric("val_apls", summary="max")
+        wandb.define_metric("val_tls_correct", summary="max")
+        wandb.define_metric("val_tls_tooshort", summary="max")
+        wandb.define_metric("val_tls_toolong", summary="max")
+        wandb.define_metric("val_tls_infeasible", summary="min")
+
         test_crop_size = getattr(args, "crop_size_test", args.crop_size)
+
+        from dataloaders.general_dataset import GeneralDataset  # in case of relative import issues
 
         train_dataset = GeneralDataset(
             root_dir=args.root_dir,
@@ -382,7 +495,6 @@ if __name__ == "__main__":
         device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
         logger.info(f"Using device: {device}")
 
-        # Initialize the UNet model.
         out_channels = args.num_classes
         model = UNet(
             in_channels=args.in_channels,
@@ -406,7 +518,7 @@ if __name__ == "__main__":
             scheduler = torch.optim.lr_scheduler.LambdaLR(optimizer, lr_lambda)
 
         loss_function1 = nt.losses.MSELoss().to(device)
-        loss_function2 = nt.losses.DijkstraLoss_v3().to(device)
+        loss_function2 = nt.losses.DijkstraLoss_v4().to(device)
 
         checkpoint_dir = os.path.join(fold_output_dir, "checkpoints")
         print(f"Checkpoint directory: {checkpoint_dir}")
@@ -478,6 +590,7 @@ if __name__ == "__main__":
                 trainer.save_checkpoint(epoch, save_type="last")
                 trainers[fold_idx]["current_epoch"] = epoch + 1
 
+    # Uncomment the following block to run testing after training.
     # final_test_losses = []
     # for fold_idx, info in trainers.items():
     #     trainer = info["trainer"]
@@ -487,10 +600,11 @@ if __name__ == "__main__":
     #     logger.info(f"Fold {fold_idx} Test Metrics: {test_metrics}")
     #     final_test_losses.append(test_metrics["loss"])
     #     wandb.log({"fold_test_loss": test_metrics["loss"]})
-
+    #
     # mean_test_loss = sum(final_test_losses) / len(final_test_losses)
     # print("\n====== Cross-validation Results ======")
     # print(f"Per-fold test losses: {final_test_losses}")
     # print(f"Average test loss: {mean_test_loss:.4f}")
     # wandb.run.summary["final_test_loss"] = mean_test_loss
-    wandb.finish()  
+
+    wandb.finish()

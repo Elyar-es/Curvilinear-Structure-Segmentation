@@ -8,6 +8,8 @@ import pickle
 import numpy as np
 import networkx as nx
 import matplotlib.pyplot as plt
+from shapely.geometry import Point, LineString
+import scipy
 
 def json_read(filename):
     try:
@@ -115,6 +117,34 @@ def load_graph_txt(filename):
     
     return G
 
+def txt_to_graph(filecontent):
+    G = nx.Graph()
+    lines = filecontent.strip().splitlines()
+    switch = True  
+    node_index = 0
+    
+    for line in lines:
+        line = line.strip()
+        if len(line) == 0 and switch:
+            switch = False
+            continue
+        
+        if switch:
+            try:
+                x, y = line.split()
+                G.add_node(node_index, pos=(float(x), float(y)))
+                node_index += 1
+            except ValueError:
+                raise ValueError(f"Error parsing node line: {line}")
+        else:
+            try:
+                idx_node1, idx_node2 = line.split()
+                G.add_edge(int(idx_node1), int(idx_node2))
+            except ValueError:
+                raise ValueError(f"Error parsing edge line: {line}")
+    
+    return G
+
 def save_graph_json(G, filename):
     
     def _tolist(x):
@@ -172,6 +202,36 @@ def oversampling_graph(G, spacing=20):
             G.add_edge(n,t)
     return G    
 
+
+def get_length(line):
+    return scipy.spatial.distance.euclidean(line.coords[0], line.coords[1])
+
+def make_graph(G, is_gt=False):
+    nodes = []
+    edges = []
+    for n in G.nodes():
+        nodes.append([G.nodes[n]["pos"][0], G.nodes[n]["pos"][1]] if is_gt else [G.nodes[n]["pos"][0]+0.01, G.nodes[n]["pos"][1]+0.01])
+
+    for e in G.edges():
+        edges.append(list(e))
+
+    G_m = nx.MultiGraph()
+
+    for i,n in enumerate(nodes):
+        G_m.add_node(i if is_gt else -i,
+                   x=n[0],
+                   y=n[1],
+                   lat=-1,
+                   lon=-1)
+
+    for s,t in edges:
+        line_geom = LineString([nodes[s],nodes[t]])
+        G_m.add_edge(s if is_gt else -s, t if is_gt else -t,
+                   geometry=line_geom,
+                   length=get_length(line_geom))
+
+    return G_m
+
 def shift_graph(G, shift_x, shift_y):
     H = G.copy()
     for _,data in H.nodes(data=True):
@@ -183,12 +243,21 @@ def shift_graph(G, shift_x, shift_y):
             data['pos'] = (x,y)
     return H 
 
-def crop_graph(G, xmin=None, ymin=None, xmax=None, ymax=None):
-    H = G.copy()
-    for n in list(H.nodes()):
-        p = H.nodes[n]['pos']
-        if p[0]>=xmin and p[0]<xmax and p[1]>=ymin and p[1]<ymax:
-            pass
-        else:
-            H.remove_node(n)
-    return H
+# def crop_graph(G, xmin, ymin, xmax, ymax):
+#     valid_nodes = [n for n in G.nodes() 
+#                    if xmin <= G.nodes[n]['pos'][0] < xmax and ymin <= G.nodes[n]['pos'][1] < ymax]
+    
+#     mapping = {old_id: new_id for new_id, old_id in enumerate(valid_nodes)}
+    
+#     H = G.subgraph(valid_nodes).copy()
+#     H = nx.relabel_nodes(H, mapping, copy=True)
+    
+#     for n, attr in H.nodes(data=True):
+#         x, y = attr['pos']
+#         # attr['pos'] = (x - xmin, y - ymin)
+#         attr['pos'] = (int(x), int(y))
+    
+#     for new_edge_id, (u, v, data) in enumerate(H.edges(data=True)):
+#         data['id'] = new_edge_id
+
+    # return H

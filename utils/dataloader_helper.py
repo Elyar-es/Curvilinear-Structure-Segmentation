@@ -11,7 +11,6 @@ from pprint import pprint
 from utils.dataloader_helper import *
 import itertools
 
-
 # =============================================================================
 # Helper functions to load external modules
 # =============================================================================
@@ -108,6 +107,102 @@ def crop_graph(graph, xmin, ymin, xmax, ymax):
                 cropped_graph.add_edge(all_nodes[i], all_nodes[i + 1], **data)
 
     return cropped_graph
+
+
+
+
+def loss_crop_graph(graph, xmin, ymin, xmax, ymax, to_int=False):
+    """
+    Crops a NetworkX graph based on node positions, adds nodes at intersection points,
+    and ensures edges do not connect across cropped regions incorrectly.
+    
+    Additionally, updates the node IDs to be consecutive integers starting from 0,
+    and stores the new ID in a node attribute 'id'.
+    
+    Parameters:
+    graph (networkx.Graph): Input graph with node positions in the 'pos' attribute.
+    xmin, ymin, xmax, ymax (float): Bounding box coordinates for cropping.
+    to_int (bool, optional): If True, converts node positions to integer coordinates. Default is False.
+    
+    Returns:
+    networkx.Graph: Cropped graph with properly connected edges and updated node IDs.
+    """
+    # Create a new graph for the cropped result
+    cropped_graph = nx.Graph()
+    
+    # Define the bounding box using shapely
+    bounding_box = box(xmin, ymin, xmax, ymax)
+
+    # Store original node positions
+    node_positions = {n: data['pos'] for n, data in graph.nodes(data=True)}
+
+    # Keep track of intersection nodes (start with the maximum node id from the original graph)
+    max_node_index = max(graph.nodes()) if graph.nodes else 0
+
+    # Filter nodes inside bounding box and adjust their positions (relative to bounding box)
+    for node, (x, y) in node_positions.items():
+        if xmin <= x <= xmax and ymin <= y <= ymax:
+            pos = (x - xmin, y - ymin)
+            if to_int:
+                pos = (int(pos[0]), int(pos[1]))
+            cropped_graph.add_node(node, pos=pos)
+
+    # Process edges, checking for intersections with the bounding box
+    for u, v, data in graph.edges(data=True):
+        u_pos = node_positions[u]
+        v_pos = node_positions[v]
+        line = LineString([u_pos, v_pos])
+
+        if u in cropped_graph.nodes and v in cropped_graph.nodes:
+            # Both endpoints are inside the bounding box, so keep the edge (with adjusted positions)
+            cropped_graph.add_edge(u, v, **data)
+        elif bounding_box.intersects(line):
+            intersection = bounding_box.intersection(line)
+
+            if intersection.is_empty:
+                continue
+
+            intersect_points = []
+            if intersection.geom_type == 'Point':
+                intersect_points.append((intersection.x, intersection.y))
+            elif intersection.geom_type == 'MultiPoint':
+                intersect_points = [(p.x, p.y) for p in intersection.geoms]
+            elif intersection.geom_type == 'LineString':
+                intersect_points = [(pt[0], pt[1]) for pt in intersection.coords]
+            else:
+                continue  # Ignore other geometries
+
+            # Sort intersection points along the edge
+            intersect_points.sort(key=lambda pt: line.project(Point(pt)))
+
+            # Create new nodes at each intersection point
+            new_nodes = []
+            for ix, iy in intersect_points:
+                max_node_index += 1
+                new_node = max_node_index
+                new_pos = (ix - xmin, iy - ymin)
+                if to_int:
+                    new_pos = (int(new_pos[0]), int(new_pos[1]))
+                cropped_graph.add_node(new_node, pos=new_pos)
+                new_nodes.append(new_node)
+
+            # Connect the nodes appropriately:
+            # Include original endpoints if they are inside the box.
+            all_nodes = ([u] if u in cropped_graph.nodes else []) + new_nodes + ([v] if v in cropped_graph.nodes else [])
+            for i in range(len(all_nodes) - 1):
+                cropped_graph.add_edge(all_nodes[i], all_nodes[i + 1], **data)
+
+    # --- Update node IDs to be consecutive integers starting at 0 ---
+    # Create a mapping from old node IDs to new node IDs.
+    mapping = {old_id: new_id for new_id, old_id in enumerate(cropped_graph.nodes())}
+    cropped_graph = nx.relabel_nodes(cropped_graph, mapping, copy=False)
+
+    # Optionally, update the node attribute 'id' with the new ID
+    for node in cropped_graph.nodes():
+        cropped_graph.nodes[node]['id'] = node
+
+    return cropped_graph
+
 
 def rotate_image(image, angle):
     """
