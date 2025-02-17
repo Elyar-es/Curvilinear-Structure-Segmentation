@@ -1,0 +1,468 @@
+import numpy as np
+import torchvision.transforms.functional as TF
+from shapely.geometry import box, LineString, Point
+import torchvision.transforms
+import cv2
+from skimage.morphology import skeletonize
+import torch
+import networkx as nx
+import matplotlib.pyplot as plt
+from pprint import pprint
+from utils.dataloader_helper import *
+import itertools
+
+
+# =============================================================================
+# Helper functions to load external modules
+# =============================================================================
+def load_graph_txt(filename):
+    G = nx.Graph()
+    nodes = []
+    edges = []
+    i = 0
+    switch = True
+    with open(filename, "r") as f:
+        for line in f:
+            line = line.strip()
+            if len(line)==0 and switch:
+                switch = False
+                continue
+            if switch:
+                x,y = line.split(' ')
+                G.add_node(i, pos=(float(x),float(y)))
+                i+=1
+            else:
+                idx_node1, idx_node2 = line.split(' ')
+                G.add_edge(int(idx_node1),int(idx_node2))
+    return G
+
+def crop_graph(graph, xmin, ymin, xmax, ymax):
+    """
+    Crops a NetworkX graph based on node positions, adds nodes at intersection points,
+    and ensures edges do not connect across cropped regions incorrectly.
+
+    Parameters:
+    graph (networkx.Graph): Input graph with node positions in 'pos' attribute.
+    xmin, ymin, xmax, ymax (float): Bounding box coordinates for cropping.
+
+    Returns:
+    networkx.Graph: Cropped graph with properly connected edges.
+    """
+    # Create a new graph for the cropped result
+    cropped_graph = nx.Graph()
+    
+    # Define the bounding box using shapely
+    bounding_box = box(xmin, ymin, xmax, ymax)
+
+    # Store original node positions
+    node_positions = {n: data['pos'] for n, data in graph.nodes(data=True)}
+
+    # Keep track of intersection nodes
+    max_node_index = max(graph.nodes()) if graph.nodes else 0
+
+    # Filter nodes inside bounding box and adjust their positions
+    for node, (x, y) in node_positions.items():
+        if xmin <= x <= xmax and ymin <= y <= ymax:
+            cropped_graph.add_node(node, pos=(x - xmin, y - ymin))
+
+    # Process edges, checking for intersections
+    for u, v, data in graph.edges(data=True):
+        u_pos = node_positions[u]
+        v_pos = node_positions[v]
+        line = LineString([u_pos, v_pos])
+
+        if u in cropped_graph.nodes and v in cropped_graph.nodes:
+            # Both nodes are inside, keep edge
+            cropped_graph.add_edge(u, v, **data)
+        elif bounding_box.intersects(line):
+            intersection = bounding_box.intersection(line)
+
+            if intersection.is_empty:
+                continue
+
+            intersect_points = []
+            if intersection.geom_type == 'Point':
+                intersect_points.append((intersection.x, intersection.y))
+            elif intersection.geom_type == 'MultiPoint':
+                intersect_points = [(p.x, p.y) for p in intersection.geoms]
+            elif intersection.geom_type == 'LineString':
+                intersect_points = [(pt[0], pt[1]) for pt in intersection.coords]
+            else:
+                continue  # Ignore other geometries
+
+            # Sort intersection points along the edge to maintain connectivity
+            intersect_points.sort(key=lambda pt: line.project(Point(pt)))
+
+            # Convert intersection points into new nodes
+            new_nodes = []
+            for ix, iy in intersect_points:
+                max_node_index += 1
+                new_node = max_node_index
+                new_pos = (ix - xmin, iy - ymin)
+                cropped_graph.add_node(new_node, pos=new_pos)
+                new_nodes.append(new_node)
+
+            # Break edges correctly, connecting intersections sequentially
+            all_nodes = ([u] if u in cropped_graph.nodes else []) + new_nodes + ([v] if v in cropped_graph.nodes else [])
+            for i in range(len(all_nodes) - 1):
+                cropped_graph.add_edge(all_nodes[i], all_nodes[i + 1], **data)
+
+    return cropped_graph
+
+def rotate_image(image, angle):
+    """
+    Rotates an image tensor by a given angle while maintaining dimensions.
+
+    Parameters:
+        image (torch.Tensor): Input image tensor with shape (C, H, W).
+        angle (float): Rotation angle in degrees (counterclockwise).
+
+    Returns:
+        torch.Tensor: Rotated image tensor with the same shape as input.
+    """
+    if not isinstance(image, torch.Tensor):
+        raise TypeError("Input image must be a torch.Tensor")
+
+    # Ensure image has 3D shape (C, H, W)
+    if image.dim() != 3:
+        raise ValueError(f"Input image must have shape (C, H, W) {image.shape}")
+    
+    # Rotate the image using torchvision
+    rotated_image = TF.rotate(image, angle, interpolation=TF.InterpolationMode.BILINEAR)
+    
+    return rotated_image
+
+def rotate_label(label, angle):
+    """
+    Rotates a binary label image while preserving its binary nature.
+
+    Parameters:
+        label (torch.Tensor): Label image with shape (H, W).
+        angle (float): Rotation angle in degrees (counterclockwise).
+
+    Returns:
+        torch.Tensor: Rotated label with shape (H, W).
+    """
+    if not isinstance(label, torch.Tensor):
+        raise TypeError("Input label must be a torch.Tensor")
+
+    # Ensure label has 3D shape (1, H, W)
+    if label.dim() != 3:
+        raise ValueError("Input label must have shape (H, W)")
+
+    # Rotate using nearest-neighbor interpolation to maintain binary values
+    rotated_label = TF.rotate(label, angle, interpolation=TF.InterpolationMode.NEAREST)
+
+    # Convert back to binary (thresholding at 0.5)
+    rotated_label = (rotated_label > 0.5).to(torch.uint8)
+
+    return rotated_label.squeeze(0)  # Convert back to (H, W)
+
+def rotate_graph(graph, angle_degrees, center):
+    """Rotates a graph around a specified center."""
+    angle_rad = np.radians(-angle_degrees)
+    cos_theta, sin_theta = np.cos(angle_rad), np.sin(angle_rad)
+    rotation_matrix = np.array([[cos_theta, -sin_theta], [sin_theta, cos_theta]])
+    
+    rotated_graph = nx.Graph()
+    
+    for node, (x, y) in graph.nodes(data="pos"):
+        original_pos = np.array([x, y])
+        translated_pos = original_pos - center  # Move to origin
+        rotated_relative_pos = rotation_matrix @ translated_pos  # Rotate
+        final_pos = rotated_relative_pos + center  # Move back
+        rotated_graph.add_node(node, pos=tuple(final_pos))
+
+    rotated_graph.add_edges_from(graph.edges())
+
+    return rotated_graph
+
+def rotate_skeleton_torch(skeleton, angle):
+    """
+    Rotates a binary skeleton image using PyTorch while preserving connectivity.
+
+    Parameters:
+        skeleton (np.ndarray): Binary skeleton image (NumPy array).
+        angle (float): Rotation angle in degrees (counterclockwise).
+
+    Returns:
+        np.ndarray: Rotated skeleton image with connectivity preserved.
+    """
+    # Convert NumPy array to PyTorch tensor
+    # skeleton_tensor = torch.tensor(skeleton, dtype=torch.float32).clone().detach()  # Shape (1, 1, H, W)
+    skeleton_tensor = skeleton.clone().detach()
+    # Rotate using torchvision with nearest-neighbor interpolation
+    rotated_tensor = TF.rotate(skeleton_tensor, angle, interpolation=torchvision.transforms.InterpolationMode.NEAREST)
+
+    # Convert back to NumPy binary array
+    rotated_skeleton = (rotated_tensor.numpy() > 0.5).astype(np.uint8)
+
+    # Apply morphological dilation to restore connectivity
+    kernel = np.ones((4, 4), np.uint8)  # Adjust kernel size if needed
+    rotated_skeleton = cv2.dilate(rotated_skeleton, kernel, iterations=1)
+
+    return skeletonize(rotated_skeleton)
+
+def flip_graph(graph, direction="horizontal"):
+    """
+    Flips a NetworkX graph either horizontally or vertically.
+
+    Parameters:
+        graph (networkx.Graph): Input graph with node positions.
+        direction (str): "horizontal" (default) or "vertical" flip.
+
+    Returns:
+        networkx.Graph: Flipped graph with updated positions.
+    """
+    # Get node positions
+    pos = nx.get_node_attributes(graph, "pos")
+
+    # Compute graph bounding box
+    x_vals, y_vals = zip(*pos.values())
+    x_min, x_max = min(x_vals), max(x_vals)
+    y_min, y_max = min(y_vals), max(y_vals)
+
+    # Flip positions
+    flipped_pos = {}
+    for node, (x, y) in pos.items():
+        if direction == "horizontal":
+            flipped_pos[node] = (x_max - (x - x_min), y)
+        elif direction == "vertical":
+            flipped_pos[node] = (x, y_max - (y - y_min))
+        else:
+            raise ValueError("Invalid flip direction. Use 'horizontal' or 'vertical'.")
+
+    # Create a new graph with flipped positions
+    flipped_graph = nx.Graph()
+    flipped_graph.add_nodes_from(graph.nodes(data=True))
+    flipped_graph.add_edges_from(graph.edges(data=True))
+    nx.set_node_attributes(flipped_graph, flipped_pos, "pos")
+
+    return flipped_graph
+
+def flip_image(image, direction="horizontal"):
+    """
+    Flips a PyTorch image tensor either horizontally or vertically.
+
+    Parameters:
+        image (torch.Tensor): Image tensor with shape (C, H, W).
+        direction (str): "horizontal" (default) or "vertical" flip.
+
+    Returns:
+        torch.Tensor: Flipped image tensor.
+    """
+    if not isinstance(image, torch.Tensor):
+        raise TypeError("Input image must be a torch.Tensor")
+
+    if image.dim() != 3:
+        raise ValueError("Input image must have shape (C, H, W)")
+
+    if direction == "horizontal":
+        return torch.flip(image, dims=[2])  # Flip along width axis
+    elif direction == "vertical":
+        return torch.flip(image, dims=[1])  # Flip along height axis
+    else:
+        raise ValueError("Invalid flip direction. Use 'horizontal' or 'vertical'.")
+
+# def flip_skeleton(skeleton, direction="horizontal"):
+#     if direction == "horizontal":
+#         flipped = np.fliplr(skeleton)
+#     elif direction == "vertical":
+#         flipped = np.flipud(skeleton)
+#     else:
+#         raise ValueError("Invalid flip direction. Use 'horizontal' or 'vertical'.")
+#     # Ensure the returned array is contiguous (with positive strides)
+#     return np.ascontiguousarray(flipped)
+
+def flip_skeleton(skeleton, direction="horizontal"):
+    if direction == "horizontal":
+        flipped = np.fliplr(skeleton)
+    elif direction == "vertical":
+        flipped = np.flipud(skeleton)
+    else:
+        raise ValueError("Invalid flip direction. Use 'horizontal' or 'vertical'.")
+    
+    # Ensure conversion to tensor
+    return torch.tensor(np.ascontiguousarray(flipped), dtype=torch.float32)
+
+def plot_graph(graph, title="Graph Visualization"):
+    """
+    Plots a NetworkX graph with node positions and prints the min/max x and y values.
+
+    Parameters:
+        graph (networkx.Graph): The input graph with node positions stored in 'pos' attribute.
+        title (str): Title of the plot.
+    """
+    # Get node positions
+    pos = nx.get_node_attributes(graph, "pos")
+    # Extract x and y values
+    x_values = [p[0] for p in pos.values()]
+    y_values = [p[1] for p in pos.values()]
+
+    # Compute min and max
+    pos_stats = {
+        "min_x": min(x_values) if x_values else None,
+        "max_x": max(x_values) if x_values else None,
+        "min_y": min(y_values) if y_values else None,
+        "max_y": max(y_values) if y_values else None,
+    }
+
+    # Pretty print stats
+    print("Graph position statistics:")
+    pprint(pos_stats)
+
+    # Create plot
+    plt.figure(figsize=(6, 6))
+    nx.draw(graph, pos, with_labels=False, node_size=20, edge_color="gray", alpha=0.7)
+
+    # Set title and display
+    plt.title(title)
+    plt.axis("off")
+    plt.show()
+
+def plot_image(image, title="Image"):
+    """Displays a single-channel grayscale image."""
+    plt.figure(figsize=(5, 5))
+    plt.imshow(image.squeeze(), cmap="gray")
+    plt.title(title)
+    plt.axis("off")
+    plt.show()
+
+def plot_image_graph(image, graph, title="Image & Graph Overlay"):
+    """
+    Plots a grayscale image with a NetworkX graph overlay.
+
+    Parameters:
+        image (torch.Tensor or np.ndarray): The image in shape (C, H, W) or (H, W).
+        graph (networkx.Graph): The graph with node positions.
+        title (str): Title of the plot.
+    """
+    # Convert PyTorch tensor to NumPy if needed
+    if isinstance(image, torch.Tensor):
+        image = image.cpu().numpy()
+
+    # Ensure image is in (H, W) format for grayscale display
+    if image.ndim == 3 and image.shape[0] == 1:  # Shape (1, H, W)
+        image = image.squeeze(0)  # Convert to (H, W)
+
+    # Get node positions
+    pos = nx.get_node_attributes(graph, "pos")
+
+    # Create plot
+    plt.figure(figsize=(6, 6))
+
+    # Plot image as background
+    plt.imshow(image, cmap="gray", alpha=0.5)  # Transparency for visibility
+
+    # Plot graph overlay
+    nx.draw(graph, pos, with_labels=False, node_size=20, edge_color="red", alpha=0.7)
+
+    plt.title(title)
+    plt.axis("off")
+    plt.show()
+
+def get_graph_bounds(graph):
+    pos = nx.get_node_attributes(graph, "pos")
+    x_vals = [p[0] for p in pos.values()]
+    y_vals = [p[1] for p in pos.values()]
+    return {
+        "min_x": min(x_vals),
+        "max_x": max(x_vals),
+        "min_y": min(y_vals),
+        "max_y": max(y_vals)
+    }
+
+def graph_to_txt(G):
+    nodes = list(G.nodes())
+    file = ''
+    for n in nodes:
+        file+="{:.6f} {:.6f}\r\n".format(G.nodes[n]['pos'][0], G.nodes[n]['pos'][1])
+    file+="\r\n"
+    for s,t in G.edges():
+        file+="{} {}\r\n".format(nodes.index(s), nodes.index(t))
+    return file
+
+def get_sliding_crops(input_tensor, crop_size, stride):
+    """
+    Extract sliding window crops from an input tensor/array.
+
+    Parameters
+    ----------
+    input_tensor : torch.Tensor or np.ndarray
+        The input image or label. It should have spatial dimensions as the last two axes.
+    crop_size : tuple or list of two ints
+        The height and width of the crop (e.g., [512, 512]).
+    stride : tuple or list of two ints
+        The vertical and horizontal stride for sliding the window (e.g., [100, 100]).
+
+    Returns
+    -------
+    List
+        A list containing all the crops extracted from the input.
+    """
+    crop_H, crop_W = crop_size
+    stride_H, stride_W = stride
+
+    # Get spatial dimensions (assumed to be the last two dims)
+    H, W = input_tensor.shape[-2:]
+
+    crops = []
+    for i in range(0, H - crop_H + 1, stride_H):
+        for j in range(0, W - crop_W + 1, stride_W):
+            crop = input_tensor[..., i:i + crop_H, j:j + crop_W]
+            crops.append(crop)
+    return crops
+
+
+def combine_sliding_preds(preds, image_shape, crop_size, stride):
+    """
+    Combine sliding window predictions into a full image output without averaging overlapping regions.
+    Each crop prediction is directly placed into the output tensor at its corresponding spatial location.
+    If regions overlap, later predictions will overwrite earlier ones.
+
+    Parameters
+    ----------
+    preds : list of torch.Tensor
+        List of prediction tensors, each with shape:
+            prefix_dims + tuple(crop_size)
+        The last len(crop_size) dimensions are spatial (e.g., height, width for 2D images).
+    image_shape : tuple of ints
+        The spatial shape of the original image (e.g., (H, W) for 2D images).
+    crop_size : tuple or list of ints
+        The spatial size of each crop (e.g., (256, 256)).
+    stride : tuple or list of ints
+        The stride used for the sliding window (e.g., (100, 100)).
+    
+    Returns
+    -------
+    torch.Tensor
+        The combined prediction tensor with shape: prefix_dims + image_shape.
+        Overlapping regions are overwritten by the later crop.
+    """
+    spatial_ndims = len(crop_size)
+    # Determine the prefix (non-spatial) dimensions from the first prediction.
+    prefix_shape = preds[0].shape[:-spatial_ndims]
+    output_shape = prefix_shape + tuple(image_shape)
+    device = preds[0].device
+
+    # Create an output tensor. You may choose zeros, or any other default value.
+    output = torch.zeros(output_shape, dtype=preds[0].dtype, device=device)
+
+    # For each spatial dimension, determine the starting indices for the sliding window.
+    index_ranges = [
+        range(0, image_shape[d] - crop_size[d] + 1, stride[d])
+        for d in range(spatial_ndims)
+    ]
+    
+    idx = 0
+    # Iterate over all combinations of starting indices.
+    for starts in itertools.product(*index_ranges):
+        # Build slices for each spatial dimension.
+        spatial_slices = tuple(slice(s, s + cs) for s, cs in zip(starts, crop_size))
+        # Build the full slicing tuple (all prefix dims and the spatial slices).
+        full_slices = (slice(None),) * len(prefix_shape) + spatial_slices
+        # Directly place the current prediction crop into the output.
+        output[full_slices] = preds[idx]
+        idx += 1
+
+    return output
