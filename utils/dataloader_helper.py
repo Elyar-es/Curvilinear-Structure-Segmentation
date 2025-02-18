@@ -35,77 +35,126 @@ def load_graph_txt(filename):
                 G.add_edge(int(idx_node1),int(idx_node2))
     return G
 
-def crop_graph(graph, xmin, ymin, xmax, ymax):
-    """
-    Crops a NetworkX graph based on node positions, adds nodes at intersection points,
-    and ensures edges do not connect across cropped regions incorrectly.
 
-    Parameters:
-    graph (networkx.Graph): Input graph with node positions in 'pos' attribute.
-    xmin, ymin, xmax, ymax (float): Bounding box coordinates for cropping.
+def find_duplicate_positions(G):
+    pos_dict = {}
+    duplicates = []
 
-    Returns:
-    networkx.Graph: Cropped graph with properly connected edges.
-    """
-    # Create a new graph for the cropped result
-    cropped_graph = nx.Graph()
-    
-    # Define the bounding box using shapely
+    for node, data in G.nodes(data=True):
+        pos = data.get("pos")
+        if pos is None:
+            continue  # Skip nodes without a 'pos' attribute
+        
+        pos_tuple = tuple(pos)  # Ensure position is a tuple
+        
+        if pos_tuple in pos_dict:
+            duplicates.append((pos_dict[pos_tuple], node))
+        else:
+            pos_dict[pos_tuple] = node
+
+    if duplicates:
+        print("Duplicate nodes found:")
+        for node1, node2 in duplicates:
+            print(f"Node {node1} and Node {node2} have the same position {tuple(G.nodes[node1]['pos'])}")
+    else:
+        print("No duplicate nodes found.")
+
+# Example usage:
+# G = nx.Graph()
+# G.add_nodes_from([(1, {'pos': (0, 0)}), (2, {'pos': (1, 1)}), (3, {'pos': (0, 0)})])
+# find_duplicate_positions(G)
+
+
+
+def crop_graph(graph, xmin, ymin, xmax, ymax, precision=8):
+    # Create the bounding box.
     bounding_box = box(xmin, ymin, xmax, ymax)
+    
+    # Prepare the cropped graph and caches.
+    cropped_graph = nx.Graph()
+    node_positions = {}      # Cache original positions.
+    inside_nodes = {}        # Map node -> adjusted position if inside.
+    coord_to_node = {}       # Map rounded (adjusted) coordinates to node IDs.
+    
+    # Preprocess nodes: cache positions and add nodes fully inside the box.
+    for n, data in graph.nodes(data=True):
+        pos = data['pos']
+        node_positions[n] = pos
+        x, y = pos
+        if xmin <= x <= xmax and ymin <= y <= ymax:
+            new_pos = (x - xmin, y - ymin)
+            inside_nodes[n] = new_pos
+            cropped_graph.add_node(n, pos=new_pos)
+            # Also add to coord cache to avoid duplicates.
+            key = (round(new_pos[0], precision), round(new_pos[1], precision))
+            coord_to_node[key] = n
 
-    # Store original node positions
-    node_positions = {n: data['pos'] for n, data in graph.nodes(data=True)}
-
-    # Keep track of intersection nodes
+    # Start new node numbering after existing nodes.
     max_node_index = max(graph.nodes()) if graph.nodes else 0
 
-    # Filter nodes inside bounding box and adjust their positions
-    for node, (x, y) in node_positions.items():
-        if xmin <= x <= xmax and ymin <= y <= ymax:
-            cropped_graph.add_node(node, pos=(x - xmin, y - ymin))
-
-    # Process edges, checking for intersections
+    # Process each edge.
     for u, v, data in graph.edges(data=True):
         u_pos = node_positions[u]
         v_pos = node_positions[v]
         line = LineString([u_pos, v_pos])
+        
+        # If both endpoints are inside, add the edge directly (avoiding self-loops).
+        if u in inside_nodes and v in inside_nodes:
+            if u != v:
+                cropped_graph.add_edge(u, v, **data)
+            continue
+        
+        # Otherwise, check if the edge crosses the bounding box.
+        if not bounding_box.intersects(line):
+            continue
 
-        if u in cropped_graph.nodes and v in cropped_graph.nodes:
-            # Both nodes are inside, keep edge
-            cropped_graph.add_edge(u, v, **data)
-        elif bounding_box.intersects(line):
-            intersection = bounding_box.intersection(line)
+        intersection = bounding_box.intersection(line)
+        if intersection.is_empty:
+            continue
 
-            if intersection.is_empty:
-                continue
+        # Gather intersection points.
+        if intersection.geom_type == 'Point':
+            pts = [(intersection.x, intersection.y)]
+        elif intersection.geom_type == 'MultiPoint':
+            pts = [(pt.x, pt.y) for pt in intersection.geoms]
+        elif intersection.geom_type == 'LineString':
+            pts = list(intersection.coords)
+        else:
+            # Ignore unexpected geometry types.
+            continue
 
-            intersect_points = []
-            if intersection.geom_type == 'Point':
-                intersect_points.append((intersection.x, intersection.y))
-            elif intersection.geom_type == 'MultiPoint':
-                intersect_points = [(p.x, p.y) for p in intersection.geoms]
-            elif intersection.geom_type == 'LineString':
-                intersect_points = [(pt[0], pt[1]) for pt in intersection.coords]
+        # Sort the points in the order they appear along the edge.
+        pts.sort(key=lambda pt: line.project(Point(pt)))
+        
+        new_nodes = []
+        # Process each intersection point.
+        for pt in pts:
+            # Adjust the coordinate relative to the bounding box.
+            new_pos = (pt[0] - xmin, pt[1] - ymin)
+            key = (round(new_pos[0], precision), round(new_pos[1], precision))
+            # Reuse an existing node if available.
+            if key in coord_to_node:
+                node_id = coord_to_node[key]
             else:
-                continue  # Ignore other geometries
-
-            # Sort intersection points along the edge to maintain connectivity
-            intersect_points.sort(key=lambda pt: line.project(Point(pt)))
-
-            # Convert intersection points into new nodes
-            new_nodes = []
-            for ix, iy in intersect_points:
                 max_node_index += 1
-                new_node = max_node_index
-                new_pos = (ix - xmin, iy - ymin)
-                cropped_graph.add_node(new_node, pos=new_pos)
-                new_nodes.append(new_node)
+                node_id = max_node_index
+                cropped_graph.add_node(node_id, pos=new_pos)
+                coord_to_node[key] = node_id
+            new_nodes.append(node_id)
+        
+        # Build the sequence of endpoints for this edge.
+        endpoints = []
+        if u in inside_nodes:
+            endpoints.append(u)
+        endpoints.extend(new_nodes)
+        if v in inside_nodes:
+            endpoints.append(v)
 
-            # Break edges correctly, connecting intersections sequentially
-            all_nodes = ([u] if u in cropped_graph.nodes else []) + new_nodes + ([v] if v in cropped_graph.nodes else [])
-            for i in range(len(all_nodes) - 1):
-                cropped_graph.add_edge(all_nodes[i], all_nodes[i + 1], **data)
-
+        # Connect consecutive endpoints, ensuring no self-loops.
+        for i in range(len(endpoints) - 1):
+            if endpoints[i] != endpoints[i+1]:
+                cropped_graph.add_edge(endpoints[i], endpoints[i+1], **data)
+    
     return cropped_graph
 
 

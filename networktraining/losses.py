@@ -17,6 +17,7 @@ from graph_from_skeleton.graph_from_skeleton import graph_from_skeleton
 import cv2
 from skimage.morphology import disk, skeletonize
 from utils.dataloader_helper import loss_crop_graph
+from utils.dataloader_helper import crop_graph
 
 __all__ = ["CrossEntropyLoss"]
 device = "cuda"
@@ -116,7 +117,7 @@ class DijkstraLoss_v4(nn.Module):
         return min_coords
 
 
-    def short_loss(self, cost_tensor, pred_cost_map, ground_truth, start_point, end_point, dilation_radius=20, visualize=True):
+    def short_loss(self, cost_tensor, pred_cost_map, ground_truth, start_point, end_point, dilation_radius=20, visualize=False):
         """
         Compute the short loss and visualize the shortest paths for both gt and pred.
         """
@@ -126,6 +127,10 @@ class DijkstraLoss_v4(nn.Module):
         # import matplotlib.pyplot as plt 
         # plt.imshow(dilated_image)
         # plt.show()
+
+        start_point = (int(start_point[0]), int(start_point[1]))
+        end_point   = (int(end_point[0]), int(end_point[1]))
+        dilation_radius = int(dilation_radius)
 
         cv2.line(dilated_image, start_point, end_point, color=1, thickness=dilation_radius)
 
@@ -165,7 +170,10 @@ class DijkstraLoss_v4(nn.Module):
 
         total_loss = 0.0
 
-
+        # print('complete_graphs '*5, len(complete_graphs))
+        # print('batch_size '*5, batch_size)
+        # print('predictions ', predictions.shape)
+        # print('ground_truths ', ground_truths.shape)
         for b in range(batch_size):
 
             full_prediction_map = predictions[b, 0]
@@ -188,11 +196,11 @@ class DijkstraLoss_v4(nn.Module):
                     window_gt = full_ground_truth_mask[i * full_prediction_map.shape[0] // num_windows_height:(i + 1) * full_prediction_map.shape[0] // num_windows_height, :]
                     window_gt = 1 - window_gt[:, j * full_prediction_map.shape[1] // num_windows_width:(j + 1) * full_prediction_map.shape[1] // num_windows_width]
 
-                    graph = loss_crop_graph(complete_graph,
-                                        xmin=i * full_prediction_map.shape[0] // num_windows_height,
-                                        ymin=j * full_prediction_map.shape[1] // num_windows_width,
-                                        xmax=(i + 1) * full_prediction_map.shape[0] // num_windows_height,
-                                        ymax=(j + 1) * full_prediction_map.shape[1] // num_windows_width, to_int=True)
+                    graph = crop_graph(complete_graph,
+                                        ymin=i * full_prediction_map.shape[0] // num_windows_height,
+                                        xmin=j * full_prediction_map.shape[1] // num_windows_width,
+                                        ymax=(i + 1) * full_prediction_map.shape[0] // num_windows_height,
+                                        xmax=(j + 1) * full_prediction_map.shape[1] // num_windows_width)
                     
                     # from utils.dataloader_helper import plot_image_graph
                     # plot_image_graph(window_gt, graph)
@@ -202,15 +210,31 @@ class DijkstraLoss_v4(nn.Module):
                     window_loss = 0.0
                     while list(graph.edges()):
                         edges = list(graph.edges())
+
+                        # print("All Edges in the Graph:")
+                        # for edge in edges:
+                            # print(edge)
+                        # print(len(edges), "=" * 30)
+
                         edge = random.choice(edges)
-                        node_idx1 = edge[0]
-                        node_idx2 = edge[1]
+                        # print("Selected Edge:", edge)
+                        # print('ground_truths:', ground_truths.shape)
+                        node_1 = edge[0]
+                        node_2 = edge[1]
+                        
+                        node_idx1 = list(graph.nodes).index(node_1)
+                        node_idx2 = list(graph.nodes).index(node_2)
 
                         node1 = list(graph.nodes)[node_idx1]
                         node2 = list(graph.nodes)[node_idx2]
 
                         node1_pos = graph.nodes()[node1]['pos']
                         node2_pos = graph.nodes()[node2]['pos']
+
+                        # print(node1_pos[0], node1_pos[1])
+                        # print(node2_pos[0], node2_pos[1])
+                        # print(node_1==node_2)
+                        # print('*'*20)
 
                         # target_point1 = (node1_pos[1], node1_pos[0])
                         # target_point2 = (node2_pos[1], node2_pos[0])

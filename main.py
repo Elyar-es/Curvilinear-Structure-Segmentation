@@ -12,7 +12,7 @@ import wandb
 import networktraining as nt
 import topoloss4neurons
 from topoloss4neurons.networks import UNet
-from graph_from_skeleton.utils import txt_to_graph, oversampling_graph, make_graph
+from graph_from_skeleton.utils import txt_to_graph, oversampling_graph, make_graph, save_graph_txt
 from graph_from_skeleton.graph_from_skeleton import graph_from_skeleton
 from topoloss4neurons.scores.toolong_tooshort_score import toolong_tooshort_score, create_graph
 from topoloss4neurons.scores.apls.apls import *
@@ -160,6 +160,9 @@ class Trainer:
                 labels = batch["distance"].to(self.device)
                 graphs = [txt_to_graph(g) for g in batch["graph"]]
                 pred = self.model(images)
+                # for iiii in range(len(images)):
+                    # from utils.dataloader_helper import plot_image_graph
+                    # plot_image_graph(labels[iiii], graphs[iiii])
                 if pred.shape[1] == 1:
                     labels = labels.unsqueeze(1)
                 data_point_count += labels.shape[0]
@@ -229,9 +232,12 @@ class Trainer:
                 for ib, batch in enumerate(data_loader):
                     images = batch["image"]
                     labels = batch["distance"]
+                    # print(images.shape)
+                    # print(labels.shape)
+                    # print('*'*20)
                     skeletons = batch["skeleton"]
                     gt_graphs = [txt_to_graph(g) for g in batch["graph"]]
-                        
+                    
                     for image_ind, (image, label) in enumerate(zip(images, labels)):
                         if len(image.shape) == 3:
                             image = image.unsqueeze(0)
@@ -291,8 +297,13 @@ class Trainer:
                         # scores["tlng"].append(toolong)
                         # scores["tinf"].append(infeasible)
 
-                        if epoch % self.save_every == 0 or epoch == 50:
+                        if epoch % self.save_every == 0:
                             np.save(os.path.join(output_valid, f"pred_batch_{ib}_image_{image_ind}_epoch_{epoch}.npy"), pred_np)
+                            if epoch == 50:
+                                np.save(os.path.join(output_valid, f"pred_batch_{ib}_image_{image_ind}_epoch_{epoch}.npy"), pred_np)
+                                np.save(os.path.join(output_valid, f"label_batch_{ib}_image_{image_ind}_epoch_{epoch}.npy"), label_np)
+                                np.save(os.path.join(output_valid, f"image_batch_{ib}_image_{image_ind}_epoch_{epoch}.npy"), nt.from_torch(image_i))
+                                save_graph_txt(gt_graphs[image_ind], os.path.join(output_valid, f"graph_batch_{ib}_image_{image_ind}_epoch_{epoch}.txt"))
 
         scores["f1"] = np.nan_to_num(scores["f1"])
         pre_total = np.mean(scores["precision"])
@@ -441,7 +452,7 @@ if __name__ == "__main__":
 
         test_crop_size = getattr(args, "crop_size_test", args.crop_size)
 
-        from dataloaders.general_dataset import GeneralDataset  # in case of relative import issues
+        from dataloaders.general_dataset import GeneralDataset 
 
         train_dataset = GeneralDataset(
             root_dir=args.root_dir,
@@ -568,7 +579,7 @@ if __name__ == "__main__":
                 if epoch >= current_epoch:
                     logger.info(f"\n--- Training fold {fold_idx}, epoch {epoch+1} ---")
                     trainer.train_epoch(epoch)
-                    if (epoch % args.valid_every) == 0:
+                    if (epoch % args.valid_every) == 0 or epoch == 50:
                         trainer.validate_test(epoch, "valid")
                     if trainer.scheduler is not None:
                         trainer.scheduler.step()
@@ -583,7 +594,7 @@ if __name__ == "__main__":
             for epoch in range(current_epoch, total_epochs):
                 logger.info(f"\n--- Training fold {fold_idx}, epoch {epoch+1} ---")
                 trainer.train_epoch(epoch)
-                if (epoch % args.valid_every) == 0:
+                if (epoch % args.valid_every) == 0 or epoch == 50:
                     trainer.validate_test(epoch, "valid")
                 if trainer.scheduler is not None:
                     trainer.scheduler.step()

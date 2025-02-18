@@ -155,7 +155,7 @@ class GeneralDataset(Dataset):
         return {"image": image, "label": label, "distance": distance, "graph": graph_to_txt(graph), 'skeleton':skeleton}
 
 
-    def _apply_augmentation(self, image, label, distance, graph, skeleton, randomly=True):
+    def _apply_augmentation(self, image, label, distance, graph, skeleton, randomly=False):
         """Applies augmentations: Crop → Rotate → Crop → Flip"""
         ######### Config ################
         angle = random.uniform(*self.angle_range)
@@ -168,7 +168,6 @@ class GeneralDataset(Dataset):
         y_min = random.randint(0, max(0, img_height - crop_diag))
         x_max = min(img_width, x_min + crop_diag)
         y_max = min(img_height, y_min + crop_diag)
-
         #################################
         if randomly or random.random() < self.prob_augment:
             cropped_image = image[:, y_min:y_max, x_min:x_max]
@@ -240,7 +239,7 @@ class GeneralDataset(Dataset):
             cropped_distance = distance[:, y_min2:y_max2, x_min2:x_max2].squeeze(0)
             cropped_skeleton = skeleton[:, y_min2:y_max2, x_min2:x_max2].squeeze(0)
             cropped_graph = crop_graph(graph, x_min2, y_min2, x_max2, y_max2)
-            
+            # find_duplicate_positions(cropped_graph)
             return cropped_image, cropped_label, cropped_distance, cropped_graph, cropped_skeleton        
     
     
