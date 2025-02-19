@@ -152,7 +152,7 @@ class GeneralDataset(Dataset):
             image, label, distance, graph, skeleton = self._apply_augmentation(image, label, distance, graph, skeleton)
         # distance = torch.ones_like(distance) * 20.0
         # image = torch.ones_like(image) * 1
-        return {"image": image, "label": label, "distance": distance, "graph": graph_to_txt(graph), 'skeleton':skeleton}
+        return {"image": image, "label": label, "distance": distance, "graph": graph_to_txt(graph), 'skeleton':skeleton, 'file_id':fid}
 
 
     def _apply_augmentation(self, image, label, distance, graph, skeleton, randomly=False):

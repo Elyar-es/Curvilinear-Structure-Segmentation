@@ -10,6 +10,14 @@ import matplotlib.pyplot as plt
 from pprint import pprint
 from utils.dataloader_helper import *
 import itertools
+import shapely.geometry
+import scipy
+import pickle
+import os
+
+
+nx.MultiGraph.node = property(lambda self: dict(self.nodes(data=True)))
+
 
 # =============================================================================
 # Helper functions to load external modules
@@ -610,3 +618,152 @@ def combine_sliding_preds(preds, image_shape, crop_size, stride):
         idx += 1
 
     return output
+
+
+
+
+# def make_graph(G, is_gt=False):
+#     nodes = []
+#     edges = []
+#     for n in G.nodes():
+#         nodes.append([G.nodes[n]["pos"][0], G.nodes[n]["pos"][1]] if is_gt else [G.nodes[n]["pos"][0]+0.01, G.nodes[n]["pos"][1]+0.01])
+
+#     for e in G.edges():
+#         edges.append(list(e))
+
+#     G_m = nx.MultiGraph()
+
+#     for i,n in enumerate(nodes):
+#         G_m.add_node(i if is_gt else -i,
+#                    x=n[0],
+#                    y=n[1],
+#                    lat=-1,
+#                    lon=-1)
+
+#     for s,t in edges:
+#         line_geom = LineString([nodes[s],nodes[t]])
+#         G_m.add_edge(s if is_gt else -s, t if is_gt else -t,
+#                    geometry=line_geom,
+#                    length=get_length(line_geom))
+
+#     return G_m
+
+# import networkx as nx
+# from shapely.geometry import LineString
+
+# def convert_graph_for_apls(G):
+#     """
+#     Convert a NetworkX graph (e.g., created by graph_from_skeleton)
+#     into a MultiGraph with the node and edge attributes required by APLS.
+    
+#     For each node:
+#       - Nodes with a key of None are removed.
+#       - If 'x' and 'y' are missing, first check for a 'pos' attribute.
+#       - Next, if the node key is a tuple/list with at least two elements,
+#         use the first two elements as coordinates.
+#       - Otherwise, use a computed layout (spring_layout) to assign coordinates.
+    
+#     For each edge:
+#       - If the edge does not have a 'geometry' attribute or it is empty,
+#         create a LineString using the node coordinates.
+    
+#     Returns:
+#       A networkx.MultiGraph with the required attributes.
+#     """
+#     # Make a copy of the graph and remove any node with key None.
+#     H = G.copy()
+#     if None in H:
+#         H.remove_node(None)
+    
+#     # Identify nodes missing coordinate info.
+#     missing = [node for node, data in H.nodes(data=True) if 'x' not in data or 'y' not in data]
+#     layout = nx.spring_layout(H) if missing else {}
+    
+#     MG = nx.MultiGraph()
+    
+#     # Process nodes: preserve keys and update attributes.
+#     for node, data in H.nodes(data=True):
+#         new_data = data.copy()
+#         if 'x' not in new_data or 'y' not in new_data:
+#             if 'pos' in new_data:
+#                 new_data['x'] = new_data['pos'][0]
+#                 new_data['y'] = new_data['pos'][1]
+#             elif isinstance(node, (tuple, list)) and len(node) >= 2:
+#                 new_data['x'] = node[0]
+#                 new_data['y'] = node[1]
+#             else:
+#                 # Use the computed layout for missing coordinates.
+#                 new_data['x'] = layout[node][0]
+#                 new_data['y'] = layout[node][1]
+#         MG.add_node(node, **new_data)
+    
+#     # Process edges: add only if both endpoints exist.
+#     for u, v, data in H.edges(data=True):
+#         # Skip edge if either endpoint was removed.
+#         if u not in MG or v not in MG:
+#             continue
+#         new_data = data.copy()
+#         if ('geometry' not in new_data or 
+#             (hasattr(new_data['geometry'], 'is_empty') and new_data['geometry'].is_empty)):
+#             ux = MG.nodes[u]['x']
+#             uy = MG.nodes[u]['y']
+#             vx = MG.nodes[v]['x']
+#             vy = MG.nodes[v]['y']
+#             new_data['geometry'] = LineString([(ux, uy), (vx, vy)])
+#         MG.add_edge(u, v, **new_data)
+    
+#     return MG
+
+
+############################################################
+#
+# make sure that you need to set node property to MultiGraph in order to version dependency
+# nx.MultiGraph.node = property(lambda self: dict(self.nodes(data=True)))
+#
+############################################################
+def get_length(line):
+    return scipy.spatial.distance.euclidean(line.coords[0], line.coords[1])
+
+def convert_graph_for_apls(G, is_gt=False, default_speed=1.0):
+    node_map = {}
+    coords = []
+    for i, n in enumerate(G.nodes()):
+        new_id = i if is_gt else -i
+        node_map[n] = new_id
+        pos = G.nodes[n]["pos"]
+        coord = [pos[0], pos[1]] if is_gt else [pos[0] + 0.01, pos[1] + 0.01]
+        coords.append(coord)
+    
+    new_edges = []
+    for s, t, data in G.edges(data=True):
+        if s in node_map and t in node_map:
+            new_edges.append((node_map[s], node_map[t], data))
+    
+    G_m = nx.MultiGraph()
+    for orig_idx, coord in enumerate(coords):
+        new_id = orig_idx if is_gt else -orig_idx
+        # 'lat' and 'lon' are placeholders (-1).
+        G_m.add_node(new_id, x=coord[0], y=coord[1], lat=-1, lon=-1)
+    
+    for s, t, data in new_edges:
+        line_geom = LineString([coords[abs(s)], coords[abs(t)]])
+        edge_length = get_length(line_geom)
+        speed = data.get("inferred_speed_mps", default_speed)
+        G_m.add_edge(s, t, geometry=line_geom, length=edge_length, inferred_speed_mps=speed)
+    
+    return G_m
+
+
+
+
+def load_gt_paths(base_dir, dataset_name):
+    """
+    Load precomputed ground truth paths from a pickle file.
+    """
+    path = os.path.join(base_dir, dataset_name, f"{dataset_name}_gt_paths.pkl")
+    if os.path.exists(path):
+        with open(path, "rb") as f:
+            return pickle.load(f)
+    else:
+        print(f"Ground truth paths not found at {path}. Re-run save_gt_paths().")
+        return None

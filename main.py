@@ -12,12 +12,13 @@ import wandb
 import networktraining as nt
 import topoloss4neurons
 from topoloss4neurons.networks import UNet
-from graph_from_skeleton.utils import txt_to_graph, oversampling_graph, make_graph, save_graph_txt
+from graph_from_skeleton.utils import txt_to_graph, save_graph_txt
 from graph_from_skeleton.graph_from_skeleton import graph_from_skeleton
 from topoloss4neurons.scores.toolong_tooshort_score import toolong_tooshort_score, create_graph
-from topoloss4neurons.scores.apls.apls import *
+from topoloss4neurons.scores.apls.apls import make_graphs_yuge, compute_apls_metric
 from skimage.morphology import skeletonize
-
+import networkx as nx
+from utils.dataloader_helper import convert_graph_for_apls, load_gt_paths
 save_types = ['best_loss', 'best_quality', 'best_apls', 'best_tls', 'last', 'checkpoint_fold']
 
 # ---------------------------
@@ -208,7 +209,11 @@ class Trainer:
             data_loader = self.test_loader
         else:
             raise ValueError(f"Invalid vt_type: {vt_type}")
-            
+        
+        gt_paths_dict = load_gt_paths(self.config.root_dir, self.config.dataset_name)
+        if gt_paths_dict is None:
+            raise ValueError(f"Invalid gt_paths_dict for {self.config.dataset_name}")
+
         self.model.eval()
         output_valid = os.path.join(self.output_path, "output_valid")
         nt.mkdir(output_valid)
@@ -235,8 +240,8 @@ class Trainer:
                     # print(images.shape)
                     # print(labels.shape)
                     # print('*'*20)
-                    skeletons = batch["skeleton"]
-                    gt_graphs = [txt_to_graph(g) for g in batch["graph"]]
+                    gt_graphs = [convert_graph_for_apls(txt_to_graph(g)) for g in batch["graph"]]
+                    file_ids = batch["file_id"]
                     
                     for image_ind, (image, label) in enumerate(zip(images, labels)):
                         if len(image.shape) == 3:
@@ -264,26 +269,52 @@ class Trainer:
                         )
 
                         # ===== APLS Calculation =====
-                        # try:
-                        #     pred_skeleton = skeletonize(pred_mask.astype(bool))
-                        #     pred_graph = graph_from_skeleton(pred_skeleton, angle_range=self.config.graph_angle_range)
-                        #
-                        #     gt_skeleton = skeletons[image_ind]
-                        #     gt_graph = graph_from_skeleton(gt_skeleton, angle_range=self.config.graph_angle_range)
-                        #
-                        #     results = apls(ground_truth=gt_geojson, predicted=pred_geojson, matching_distance=5, length_deviation=0.15)
-                        #     apls_score = results['apls_score']
-                        #     print(f"APLS Score: {apls_score}")
-                        # except Exception as e:
-                        #     logger.warning(f"APLS computation failed: {e}")
-                        #     apls_score = 0
-                        #
+                        try:
+
+                            pred_skeleton = skeletonize(pred_mask[0,0, ...].astype(bool))
+                            pred_graph = graph_from_skeleton(pred_skeleton, angle_range=self.config.graph_angle_range)
+                            pred_graph = convert_graph_for_apls(pred_graph)
+
+                            max_snap_dist = 40
+                            dist_close_node = 25
+                            max_nodes=1000
+                            G_gt_cp2, G_p_cp2, G_gt_cp_prime2, G_p_cp_prime2, \
+                            control_points_gt2, control_points_prop2, \
+                            all_pairs_lengths_gt_native2, all_pairs_lengths_prop_native2, \
+                            all_pairs_lengths_gt_prime2, all_pairs_lengths_prop_prime2  \
+                            = make_graphs_yuge(
+                                gt_graphs[image_ind],  
+                                pred_graph,
+                                weight='length', max_snap_dist=max_snap_dist,
+                                max_nodes=max_nodes, allow_renaming=True,
+                                super_verbose=False, verbose=False
+                            )
+
+                            C2, C_gt_onto_prop2, C_prop_onto_gt2 = compute_apls_metric(
+                                all_pairs_lengths_gt_native2, 
+                                all_pairs_lengths_prop_native2, 
+                                all_pairs_lengths_gt_prime2, 
+                                all_pairs_lengths_prop_prime2, 
+                                control_points_gt2, 
+                                control_points_prop2, 
+                                min_path_length=10, verbose=False, super_verbose=False, res_dir="")
+
+                            
+                            apls_score = C2
+                            print(f"APLS Score: {apls_score}")
+
+                        except Exception as e:
+                            logger.warning(f"APLS computation failed: {e}")
+                            apls_score = 0
+                        
                         # ===== TLS Calculation =====
                         # try:
-                        #     graph_pred_t = create_graph(pred_mask)
-                        #     tot, correct, tooshort, toolong, infeasible, res = toolong_tooshort_score(
-                        #         gt_graph_path, graph_pred_t, radius_match=5, length_deviation=0.15
-                        #     )
+                        gt_paths = gt_paths_dict[f"{file_ids[image_ind]}_graph.txt"]
+
+                        graph_pred_t = create_graph(pred_mask)
+                        tot, correct, tooshort, toolong, infeasible, res = toolong_tooshort_score(
+                            gt_paths, graph_pred_t, radius_match=5, length_deviation=0.15
+                        )
                         # except Exception as e:
                         #     logger.warning(f"TLS computation failed: {e}")
                         #     correct = tooshort = toolong = infeasible = 0
@@ -291,11 +322,11 @@ class Trainer:
                         scores["precision"].append(corr)
                         scores["recall"].append(comp)
                         scores["f1"].append(qual)
-                        # scores["apls"].append(apls_score)
-                        # scores["tcor"].append(correct)
-                        # scores["tshr"].append(tooshort)
-                        # scores["tlng"].append(toolong)
-                        # scores["tinf"].append(infeasible)
+                        scores["apls"].append(apls_score)
+                        scores["tcor"].append(correct)
+                        scores["tshr"].append(tooshort)
+                        scores["tlng"].append(toolong)
+                        scores["tinf"].append(infeasible)
 
                         if epoch % self.save_every == 0:
                             np.save(os.path.join(output_valid, f"pred_batch_{ib}_image_{image_ind}_epoch_{epoch}.npy"), pred_np)

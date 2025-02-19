@@ -10,6 +10,7 @@ import networkx as nx
 import matplotlib.pyplot as plt
 from shapely.geometry import Point, LineString
 import scipy
+import copy
 
 def json_read(filename):
     try:
@@ -205,6 +206,118 @@ def oversampling_graph(G, spacing=20):
 
 def get_length(line):
     return scipy.spatial.distance.euclidean(line.coords[0], line.coords[1])
+
+
+# def pixel_graph(skeleton):
+
+#     _skeleton = copy.deepcopy(np.uint8(skeleton))
+#     _skeleton[0,:] = 0
+#     _skeleton[:,0] = 0
+#     _skeleton[-1,:] = 0
+#     _skeleton[:,-1] = 0
+#     G = nx.Graph()
+
+#     # add one node for each active pixel
+#     xs,ys,zs = np.where(_skeleton>0)
+#     G.add_nodes_from([(int(x),int(y)) for i,(x,y) in enumerate(zip(xs,ys))])
+
+#     # add one edge between each adjacent active pixels
+#     for (x,y) in G.nodes():
+#         patch = _skeleton[x-1:x+2, y-1:y+2]
+#         patch[1,1] = 0
+#         for _x,_y in zip(*np.where(patch>0)):
+#             if not G.has_edge((x,y),(x+_x-1,y+_y-1)):
+#                 G.add_edge((x,y),(x+_x-1,y+_y-1))
+
+#     for n,data in G.nodes(data=True):
+#         data['pos'] = np.array(n)[::-1]
+
+#     return G
+
+# def decimate_nodes_angle_distance(G, angle_range=(110,240), dist=0.3, verbose=True):
+#     import time
+#     H = copy.deepcopy(G)
+
+#     def f():
+#         start = time.time()
+#         nodes = list(H.nodes())
+#         np.random.shuffle(nodes)
+#         changed = False
+#         for n in nodes:
+
+#             ajacent_nodes = list(nx.neighbors(H, n))
+#             if n in ajacent_nodes:
+#                 ajacent_nodes.remove(n)
+#             if len(ajacent_nodes)==2:
+#                 angle = compute_angle_degree(n, *ajacent_nodes)
+#                 d = distance_point_line(np.array(n), np.array(ajacent_nodes[0]), np.array(ajacent_nodes[1]))
+#                 if d<dist or (angle>angle_range[0] and angle<angle_range[1]):
+#                     H.remove_node(n)
+#                     H.add_edge(*ajacent_nodes)
+#                     changed = True
+#         return changed
+
+#     while True:
+#         if verbose:
+#             print("Remaining nodes:", len(H.nodes()))
+#         if not f():
+#             break
+
+#     if verbose:
+#         print("Finished. Remaining nodes:", len(H.nodes()))
+
+#     return H
+
+
+# def grapher(skeleton, angle_range=(135,225), dist_line=3,
+#                         dist_node=10, verbose=True, max_passes=20, relabel=True):
+#     """
+#     Parameters
+#     ----------
+#     skeleton : numpy.ndarray
+#         binary skeleton
+#     angle_range : (min,max) in degree
+#         two connected edges are merged into one if the angle between them
+#         is in this range
+#     dist_line : pixels
+#         two connected edges are merged into one if the distance between
+#         the central node to the line connecting the external nodes is
+#         lower then this value.
+#     dist_node : pixels
+#         two nodes that are connected by an edge are "merged" if their distance is
+#         lower than this value.
+#     """
+#     if verbose: print("Creation of densly connected graph.")
+#     G = pixel_graph(skeleton)
+
+#     for i in range(max_passes):
+
+#         if verbose: print("Pass {}:".format(i))
+
+#         n = len(G.nodes())
+
+#         if verbose: print("\tFirst decimation of nodes.")
+#         G = decimate_nodes_angle_distance(G, angle_range, dist_line, verbose)
+
+#         if verbose: print("\tFirst removing close nodes.")
+#         G = remove_close_nodes(G, dist_node, verbose)
+
+
+#         if verbose: print("\tRemoving short danglings.")
+#         G = remove_small_dangling(G, length=dist_node)
+
+#         if verbose: print("\tMerging close intersections.")
+#         G = merge_close_intersections(G, dist_node, verbose)
+
+#         if n==len(G.nodes()):
+#             break
+
+#     if relabel:
+#         mapping = dict(zip(G.nodes(), range(len(G.nodes()))))
+#         G = nx.relabel_nodes(G, mapping)
+
+#     return G
+
 
 def make_graph(G, is_gt=False):
     nodes = []
