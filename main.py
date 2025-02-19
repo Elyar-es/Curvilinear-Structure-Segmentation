@@ -212,7 +212,7 @@ class Trainer:
         
         gt_paths_dict = load_gt_paths(self.config.root_dir, self.config.dataset_name)
         if gt_paths_dict is None:
-            raise ValueError(f"Invalid gt_paths_dict for {self.config.dataset_name}")
+            raise ValueError(f"Invalid gt_paths_dict: {gt_paths_dict} for {self.config.dataset_name}")
 
         self.model.eval()
         output_valid = os.path.join(self.output_path, "output_valid")
@@ -275,9 +275,15 @@ class Trainer:
                             pred_graph = graph_from_skeleton(pred_skeleton, angle_range=self.config.graph_angle_range)
                             pred_graph = convert_graph_for_apls(pred_graph)
 
-                            max_snap_dist = 40
-                            dist_close_node = 25
-                            max_nodes=1000
+                            max_snap_dist = self.config.apls_max_snap_dist
+                            max_nodes = self.config.apls_max_nodes
+                            min_path_length = self.config.apls_min_path_length  
+                            length_deviation = self.config.tls_length_deviation  
+                            radius_match = self.config.tls_radius_match
+                            allow_renaming = self.config.apls_allow_renaming
+                            super_verbose = self.config.apls_super_verbose
+                            verbose = self.config.apls_verbose
+
                             G_gt_cp2, G_p_cp2, G_gt_cp_prime2, G_p_cp_prime2, \
                             control_points_gt2, control_points_prop2, \
                             all_pairs_lengths_gt_native2, all_pairs_lengths_prop_native2, \
@@ -286,8 +292,8 @@ class Trainer:
                                 gt_graphs[image_ind],  
                                 pred_graph,
                                 weight='length', max_snap_dist=max_snap_dist,
-                                max_nodes=max_nodes, allow_renaming=True,
-                                super_verbose=False, verbose=False
+                                max_nodes=max_nodes, allow_renaming=allow_renaming,
+                                super_verbose=super_verbose, verbose=verbose
                             )
 
                             C2, C_gt_onto_prop2, C_prop_onto_gt2 = compute_apls_metric(
@@ -297,27 +303,27 @@ class Trainer:
                                 all_pairs_lengths_prop_prime2, 
                                 control_points_gt2, 
                                 control_points_prop2, 
-                                min_path_length=10, verbose=False, super_verbose=False, res_dir="")
-
+                                min_path_length=min_path_length, verbose=verbose, super_verbose=super_verbose, res_dir="")
                             
                             apls_score = C2
-                            print(f"APLS Score: {apls_score}")
+                            logger.info(f"APLS Score: {apls_score}")
 
                         except Exception as e:
                             logger.warning(f"APLS computation failed: {e}")
                             apls_score = 0
                         
                         # ===== TLS Calculation =====
-                        # try:
-                        gt_paths = gt_paths_dict[f"{file_ids[image_ind]}_graph.txt"]
+                        try:
+                            gt_paths = gt_paths_dict[f"{file_ids[image_ind]}_graph.txt"]
+                            graph_pred_t = create_graph(pred_skeleton)
+                            tot, correct, tooshort, toolong, infeasible, res = toolong_tooshort_score(
+                                gt_paths, graph_pred_t, radius_match=radius_match, length_deviation=length_deviation
+                            )
+                            logger.info(f"TLS Scores: correct:{correct}, tooshort:{tooshort}, toolong:{toolong}, infeasible:{infeasible}")
 
-                        graph_pred_t = create_graph(pred_mask)
-                        tot, correct, tooshort, toolong, infeasible, res = toolong_tooshort_score(
-                            gt_paths, graph_pred_t, radius_match=5, length_deviation=0.15
-                        )
-                        # except Exception as e:
-                        #     logger.warning(f"TLS computation failed: {e}")
-                        #     correct = tooshort = toolong = infeasible = 0
+                        except Exception as e:
+                            logger.warning(f"TLS computation failed: {e}")
+                            correct = tooshort = toolong = infeasible = 0
 
                         scores["precision"].append(corr)
                         scores["recall"].append(comp)
