@@ -94,7 +94,7 @@ def process_single_graph(graph_file, graphs_folder, temp_dir):
     
     return result
 
-def handle_graph_processing(dataset_name, base_dir):
+def handle_graph_processing(dataset_name, base_dir, num_cores=4):
     dataset_path = os.path.join(base_dir, dataset_name)
     graphs_folder = os.path.join(dataset_path, "graphs")
     output_path = os.path.join(dataset_path, f"{dataset_name}_gt_paths.pkl")
@@ -112,7 +112,7 @@ def handle_graph_processing(dataset_name, base_dir):
     print(f"Processing {len(remaining_files)} remaining graphs in parallel using {cpu_count()} CPU cores...")
     
     gt_paths_dict = {}
-    with Pool(processes=cpu_count()) as pool:
+    with Pool(processes=num_cores if num_cores is not None else cpu_count()) as pool:
         results = pool.starmap(process_single_graph, [(gf, graphs_folder, temp_dir) for gf in remaining_files])
     
     for gf, paths in results:
