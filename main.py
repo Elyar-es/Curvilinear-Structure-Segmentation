@@ -19,7 +19,7 @@ from topoloss4neurons.scores.apls.apls import make_graphs_yuge, compute_apls_met
 from skimage.morphology import skeletonize
 import networkx as nx
 from utils.dataloader_helper import convert_graph_for_apls, load_gt_paths
-save_types = ['best_loss', 'best_quality', 'best_apls', 'best_tls', 'last', 'checkpoint_fold']
+save_types = ['best_loss', 'best_quality', 'best_apls', 'best_tls', 'last']
 
 # ---------------------------
 # Merge configuration dictionaries
@@ -87,8 +87,8 @@ class Trainer:
         self.fold = fold
         self.bestqual = 0.0
         self.bestqual_epoch = 0
-        self.bestapls = 0.0
-        self.bestapls_epoch = 0
+        self.best_apls = 0.0
+        self.best_apls_epoch = 0
         self.best_tls = 0.0
         self.best_tls_epoch = 0
         self.save_types = save_types
@@ -105,15 +105,19 @@ class Trainer:
                 break
         if not Ok:
             raise ValueError(f"save_type must contain one of {self.save_types} words; not {save_type}")
+        
         state = {
             "epoch": epoch,
             "model_state": self.model.state_dict(),
             "optimizer_state": self.optimizer.state_dict(),
             "scheduler_state": self.scheduler.state_dict() if self.scheduler is not None else None,
             "bestqual": self.bestqual,
-            "scaler_state": self.scaler.state_dict() if self.use_amp else None,
-            "bestapls": self.bestapls,
+            "bestqual_epoch": self.bestqual_epoch,
+            "best_apls": self.best_apls,
+            "best_apls_epoch": self.best_apls_epoch,
             "best_tls": self.best_tls,
+            "best_tls_epoch": self.best_tls_epoch,
+            "scaler_state": self.scaler.state_dict() if self.use_amp else None,
         }
         save_path = os.path.join(self.checkpoint_dir, save_type if '.pth' in save_type else f"{save_type}.pth")
         torch.save(state, save_path)
@@ -134,11 +138,16 @@ class Trainer:
             state = torch.load(ckpt_path, map_location=self.device)
             self.model.load_state_dict(state["model_state"])
             self.optimizer.load_state_dict(state["optimizer_state"])
-            start_epoch = state["epoch"] + 1
-            if self.scheduler is not None and state["scheduler_state"] is not None:
+            start_epoch = state.get("epoch", 0) + 1
+            if self.scheduler is not None and state.get("scheduler_state") is not None:
                 self.scheduler.load_state_dict(state["scheduler_state"])
-            self.bestqual = state["bestqual"]
-            if self.use_amp and state["scaler_state"] is not None:
+            self.bestqual = state.get("bestqual", 0.0)
+            self.bestqual_epoch = state.get("bestqual_epoch", 0)
+            self.best_apls = state.get("best_apls", 0.0)
+            self.best_apls_epoch = state.get("best_apls_epoch", 0)
+            self.best_tls = state.get("best_tls", 0.0)
+            self.best_tls_epoch = state.get("best_tls_epoch", 0)
+            if self.use_amp and state.get("scaler_state") is not None:
                 self.scaler.load_state_dict(state["scaler_state"])
                 logger.info("Loaded AMP scaler state from checkpoint.")
             logger.info(f"Resumed fold {self.fold} from epoch {start_epoch} with bestqual {self.bestqual:.4f}")
@@ -179,7 +188,8 @@ class Trainer:
             self.scaler.scale(loss).backward()
             self.scaler.step(self.optimizer)
             self.scaler.update()
-
+            if self.scheduler is not None:
+                self.scheduler.step()
             if (epoch + 1) % self.print_every == 0:
                 loss1_val = loss1.item()
                 loss2_val = loss2.item() if epoch > self.training_initial_epoch_custom_loss else 0
@@ -237,9 +247,6 @@ class Trainer:
                 for ib, batch in enumerate(data_loader):
                     images = batch["image"]
                     labels = batch["distance"]
-                    # print(images.shape)
-                    # print(labels.shape)
-                    # print('*'*20)
                     gt_graphs = [convert_graph_for_apls(txt_to_graph(g)) for g in batch["graph"]]
                     file_ids = batch["file_id"]
                     
@@ -270,7 +277,6 @@ class Trainer:
 
                         # ===== APLS Calculation =====
                         try:
-
                             pred_skeleton = skeletonize(pred_mask[0,0, ...].astype(bool))
                             pred_graph = graph_from_skeleton(pred_skeleton, angle_range=self.config.graph_angle_range)
                             pred_graph = convert_graph_for_apls(pred_graph)
@@ -336,7 +342,7 @@ class Trainer:
 
                         if epoch % self.save_every == 0:
                             np.save(os.path.join(output_valid, f"pred_batch_{ib}_image_{image_ind}_epoch_{epoch}.npy"), pred_np)
-                            if epoch == 50:
+                            if epoch in self.config.save_except_epochs:
                                 np.save(os.path.join(output_valid, f"pred_batch_{ib}_image_{image_ind}_epoch_{epoch}.npy"), pred_np)
                                 np.save(os.path.join(output_valid, f"label_batch_{ib}_image_{image_ind}_epoch_{epoch}.npy"), label_np)
                                 np.save(os.path.join(output_valid, f"image_batch_{ib}_image_{image_ind}_epoch_{epoch}.npy"), nt.from_torch(image_i))
@@ -350,6 +356,8 @@ class Trainer:
         logger.info(f"\tPrecision: {pre_total}")
         logger.info(f"\tRecall: {rec_total}")
         logger.info(f"\tQuality: {qual_total}")
+        
+        # Save best quality predictions
         if self.bestqual < qual_total:
             self.bestqual = qual_total
             for ip, pred in enumerate(preds):
@@ -359,34 +367,40 @@ class Trainer:
             wandb.run.summary["best_quality"] = self.bestqual
             wandb.run.summary["best_quality_epoch"] = epoch + 1
 
+        # Save best APLS predictions
+        mean_apls = np.mean(scores["apls"])
+        if mean_apls > self.best_apls:
+            self.best_apls = mean_apls
+            self.best_apls_epoch = epoch
+            for ip, pred in enumerate(preds):
+                np.save(os.path.join(output_valid, f"pred_patch_{ip}_bestapls.npy"), pred)
+            self.save_checkpoint(epoch, save_type='best_apls')
+            wandb.run.summary["best_apls"] = self.best_apls
+            wandb.run.summary["best_apls_epoch"] = epoch + 1
+
+        # Save best TLS predictions (using correct score as metric)
+        mean_tcor = np.mean(scores["tcor"])
+        if mean_tcor > self.best_tls:
+            self.best_tls = mean_tcor
+            self.best_tls_epoch = epoch
+            for ip, pred in enumerate(preds):
+                np.save(os.path.join(output_valid, f"pred_patch_{ip}_besttls.npy"), pred)
+            self.save_checkpoint(epoch, save_type='best_tls')
+            wandb.run.summary["best_tls"] = self.best_tls
+            wandb.run.summary["best_tls_epoch"] = epoch + 1
+
         mean_loss = np.mean(losses)
         logger.info(f"\tMean loss: {mean_loss:.4f}")
         logger.info(f"\tMean prec/rec: {pre_total:0.3f}/{rec_total:0.3f}")
         logger.info(f"\tMean f1: {qual_total:0.3f}")
         logger.info(f"\tPercentile losses: {np.percentile(losses, [0, 25, 50, 75, 100])}")
 
-        mean_apls = np.mean(scores["apls"])
-        mean_tcor = np.mean(scores["tcor"])
         mean_tshr = np.mean(scores["tshr"])
         mean_tlng = np.mean(scores["tlng"])
         mean_tinf = np.mean(scores["tinf"])
         
         logger.info(f"\tMean APLS: {mean_apls:.4f}")
         logger.info(f"\tTLS Metrics - Correct: {mean_tcor:.4f}, Too Short: {mean_tshr:.4f}, Too Long: {mean_tlng:.4f}, Infeasible: {mean_tinf:.4f}")
-
-        if mean_apls > self.bestapls:
-            self.bestapls = mean_apls
-            self.bestapls_epoch = epoch
-            self.save_checkpoint(epoch, save_type='best_apls')
-            wandb.run.summary["best_apls"] = self.bestapls
-            wandb.run.summary["best_apls_epoch"] = epoch + 1
-
-        if mean_tcor > self.best_tls:
-            self.best_tls = mean_tcor
-            self.best_tls_epoch = epoch
-            self.save_checkpoint(epoch, save_type='best_tls')
-            wandb.run.summary["best_tls"] = self.best_tls
-            wandb.run.summary["best_tls_epoch"] = epoch + 1
 
         wandb.log({
             "val_loss": mean_loss,
@@ -618,8 +632,6 @@ if __name__ == "__main__":
                     trainer.train_epoch(epoch)
                     if (epoch % args.valid_every) == 0 or epoch == 50:
                         trainer.validate_test(epoch, "valid")
-                    if trainer.scheduler is not None:
-                        trainer.scheduler.step()
                     trainer.save_checkpoint(epoch, save_type="last")
                     trainers[fold_idx]["current_epoch"] = epoch + 1
     elif args.training_order == "fold_by_fold":
@@ -633,8 +645,6 @@ if __name__ == "__main__":
                 trainer.train_epoch(epoch)
                 if (epoch % args.valid_every) == 0 or epoch == 50:
                     trainer.validate_test(epoch, "valid")
-                if trainer.scheduler is not None:
-                    trainer.scheduler.step()
                 trainer.save_checkpoint(epoch, save_type="last")
                 trainers[fold_idx]["current_epoch"] = epoch + 1
 

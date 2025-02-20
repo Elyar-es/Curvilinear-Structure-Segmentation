@@ -5,23 +5,8 @@
 
 
 - check npy file for roads dataset and cremi dataset
+##################################################################
 
-
-                        
-# ----- New: Compute APLS metric -----
-# For APLS, convert the masks into graphs.
-# Here we assume that the road pixels are indicated as 1 (or True) in a binary mask.
-# You may need to adjust the thresholding based on your data.
-pred_binary = (pred_np < 2).astype(np.uint8)
-gt_binary = (label_np == 0).astype(np.uint8)
-
-pred_graph = mask_to_graph(pred_binary)
-gt_graph = mask_to_graph(gt_binary)
-try:
-    # Compute the APLS score; you can pass additional parameters as needed.
-    apls_score = compute_apls(gt_graph, pred_graph)
-except Exception as e:
-    logger.error(f"Error computing APLS: {e}")
-    apls_score = np.nan
-scores["apls"].append(apls_score)
-logger.info(f"\tAPLS score for current patch: {apls_score}")
+- ablation study: malis_lr
+- start from best_quality
+- 

@@ -640,7 +640,7 @@ def insert_control_points(G_, control_points, max_distance_meters=10,
                           allow_renaming=True,
                           n_nodes_for_kd=1000, n_neighbors=20,
                           x_coord='x', y_coord='y',
-                          verbose=True, super_verbose=False):
+                          verbose=False, super_verbose=False):
     """
     Wrapper around insert_point_into_G() for all control_points.
 
@@ -707,10 +707,10 @@ def insert_control_points(G_, control_points, max_distance_meters=10,
             print("Infinity in coords!:", x, y)
             return
         
-        # if verbose:
-        if (i % 20) == 0:
-            print(i, "/", len(control_points),
-                  "Insert control point:", node_id, "x =", x, "y =", y)
+        if verbose:
+            if (i % 20) == 0:
+                print(i, "/", len(control_points),
+                    "Insert control point:", node_id, "x =", x, "y =", y)
         point = Point(x, y)
 
         # if large graph, determine nearby nodes
