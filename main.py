@@ -56,7 +56,7 @@ class Trainer:
     def __init__(self, model, optimizer, loss_function1, loss_function2,
                  train_loader, val_loader, test_loader, device, out_channels, crop_size, margin_size, num_epochs, fold, use_amp,
                  checkpoint_dir, print_every, malis_lr, scheduler,
-                 training_initial_epoch_custom_loss, validation_initial_epoch_apls,
+                 training_initial_epoch_custom_loss, validation_initial_epoch_apls, validation_initial_epoch_tls,
                  save_every, valid_every, output_path, config):
         """
         loss_function1: primary loss (e.g. MSELoss or CrossEntropyLoss)
@@ -82,6 +82,7 @@ class Trainer:
         self.scheduler = scheduler
         self.training_initial_epoch_custom_loss = training_initial_epoch_custom_loss
         self.validation_initial_epoch_apls = validation_initial_epoch_apls
+        self.validation_initial_epoch_tls = validation_initial_epoch_tls
         self.save_every = save_every
         self.valid_every = valid_every
         self.fold = fold
@@ -178,7 +179,11 @@ class Trainer:
                 data_point_count += labels.shape[0]
                 loss1 = self.loss_function1(pred, labels)
                 if epoch > self.training_initial_epoch_custom_loss:
-                    loss2 = self.malis_lr * self.loss_function2(pred, (labels == 0).float(), graphs)
+                    if getattr(self.config, "loss2", "dij").lower() == "cldice":
+                        loss2 = self.malis_lr * self.loss_function2((labels == 0).float(), pred)
+                    else:
+                        loss2 = self.malis_lr * self.loss_function2(pred, (labels == 0).float(), graphs)
+                    # loss2 = self.malis_lr * self.loss_function2(pred, (labels == 0).float(), graphs)
                     loss = loss1 + loss2
                     losses2.append(loss2.item())
                 else:
@@ -247,7 +252,8 @@ class Trainer:
                 for ib, batch in enumerate(data_loader):
                     images = batch["image"]
                     labels = batch["distance"]
-                    gt_graphs = [convert_graph_for_apls(txt_to_graph(g)) for g in batch["graph"]]
+                    gt_graphs_txt = [txt_to_graph(g) for g in batch["graph"]]
+                    gt_graphs = [convert_graph_for_apls(g) for g in gt_graphs_txt]
                     file_ids = batch["file_id"]
                     
                     for image_ind, (image, label) in enumerate(zip(images, labels)):
@@ -275,61 +281,63 @@ class Trainer:
                             pred_mask, label_mask, label_np, slack=self.config.correctness_slack
                         )
 
-                        # ===== APLS Calculation =====
-                        try:
-                            pred_skeleton = skeletonize(pred_mask[0,0, ...].astype(bool))
-                            pred_graph = graph_from_skeleton(pred_skeleton, angle_range=self.config.graph_angle_range)
-                            pred_graph = convert_graph_for_apls(pred_graph)
+                        if epoch > self.validation_initial_epoch_apls:
+                            # ===== APLS Calculation =====
+                            try:
+                                pred_skeleton = skeletonize(pred_mask[0,0, ...].astype(bool))
+                                pred_graph = graph_from_skeleton(pred_skeleton, angle_range=self.config.graph_angle_range)
+                                pred_graph = convert_graph_for_apls(pred_graph)
 
-                            max_snap_dist = self.config.apls_max_snap_dist
-                            max_nodes = self.config.apls_max_nodes
-                            min_path_length = self.config.apls_min_path_length  
-                            length_deviation = self.config.tls_length_deviation  
-                            radius_match = self.config.tls_radius_match
-                            allow_renaming = self.config.apls_allow_renaming
-                            super_verbose = self.config.apls_super_verbose
-                            verbose = self.config.apls_verbose
+                                max_snap_dist = self.config.apls_max_snap_dist
+                                max_nodes = self.config.apls_max_nodes
+                                min_path_length = self.config.apls_min_path_length  
+                                length_deviation = self.config.tls_length_deviation  
+                                radius_match = self.config.tls_radius_match
+                                allow_renaming = self.config.apls_allow_renaming
+                                super_verbose = self.config.apls_super_verbose
+                                verbose = self.config.apls_verbose
 
-                            G_gt_cp2, G_p_cp2, G_gt_cp_prime2, G_p_cp_prime2, \
-                            control_points_gt2, control_points_prop2, \
-                            all_pairs_lengths_gt_native2, all_pairs_lengths_prop_native2, \
-                            all_pairs_lengths_gt_prime2, all_pairs_lengths_prop_prime2  \
-                            = make_graphs_yuge(
-                                gt_graphs[image_ind],  
-                                pred_graph,
-                                weight='length', max_snap_dist=max_snap_dist,
-                                max_nodes=max_nodes, allow_renaming=allow_renaming,
-                                super_verbose=super_verbose, verbose=verbose
-                            )
+                                G_gt_cp2, G_p_cp2, G_gt_cp_prime2, G_p_cp_prime2, \
+                                control_points_gt2, control_points_prop2, \
+                                all_pairs_lengths_gt_native2, all_pairs_lengths_prop_native2, \
+                                all_pairs_lengths_gt_prime2, all_pairs_lengths_prop_prime2  \
+                                = make_graphs_yuge(
+                                    gt_graphs[image_ind],  
+                                    pred_graph,
+                                    weight='length', max_snap_dist=max_snap_dist,
+                                    max_nodes=max_nodes, allow_renaming=allow_renaming,
+                                    super_verbose=super_verbose, verbose=verbose
+                                )
 
-                            C2, C_gt_onto_prop2, C_prop_onto_gt2 = compute_apls_metric(
-                                all_pairs_lengths_gt_native2, 
-                                all_pairs_lengths_prop_native2, 
-                                all_pairs_lengths_gt_prime2, 
-                                all_pairs_lengths_prop_prime2, 
-                                control_points_gt2, 
-                                control_points_prop2, 
-                                min_path_length=min_path_length, verbose=verbose, super_verbose=super_verbose, res_dir="")
+                                C2, C_gt_onto_prop2, C_prop_onto_gt2 = compute_apls_metric(
+                                    all_pairs_lengths_gt_native2, 
+                                    all_pairs_lengths_prop_native2, 
+                                    all_pairs_lengths_gt_prime2, 
+                                    all_pairs_lengths_prop_prime2, 
+                                    control_points_gt2, 
+                                    control_points_prop2, 
+                                    min_path_length=min_path_length, verbose=verbose, super_verbose=super_verbose, res_dir="")
+                                
+                                apls_score = C2
+                                logger.info(f"APLS Score: {apls_score}")
+
+                            except Exception as e:
+                                logger.warning(f"APLS computation failed: {e}")
+                                apls_score = 0
                             
-                            apls_score = C2
-                            logger.info(f"APLS Score: {apls_score}")
+                        if epoch > self.validation_initial_epoch_tls:
+                            # ===== TLS Calculation =====
+                            try:
+                                gt_paths = gt_paths_dict[f"{file_ids[image_ind]}_graph.txt"]
+                                graph_pred_t = create_graph(pred_skeleton)
+                                tot, correct, tooshort, toolong, infeasible, res = toolong_tooshort_score(
+                                    gt_paths, graph_pred_t, radius_match=radius_match, length_deviation=length_deviation
+                                )
+                                logger.info(f"TLS Scores: correct:{correct}, tooshort:{tooshort}, toolong:{toolong}, infeasible:{infeasible}")
 
-                        except Exception as e:
-                            logger.warning(f"APLS computation failed: {e}")
-                            apls_score = 0
-                        
-                        # ===== TLS Calculation =====
-                        try:
-                            gt_paths = gt_paths_dict[f"{file_ids[image_ind]}_graph.txt"]
-                            graph_pred_t = create_graph(pred_skeleton)
-                            tot, correct, tooshort, toolong, infeasible, res = toolong_tooshort_score(
-                                gt_paths, graph_pred_t, radius_match=radius_match, length_deviation=length_deviation
-                            )
-                            logger.info(f"TLS Scores: correct:{correct}, tooshort:{tooshort}, toolong:{toolong}, infeasible:{infeasible}")
-
-                        except Exception as e:
-                            logger.warning(f"TLS computation failed: {e}")
-                            correct = tooshort = toolong = infeasible = 0
+                            except Exception as e:
+                                logger.warning(f"TLS computation failed: {e}")
+                                correct = tooshort = toolong = infeasible = 0
 
                         scores["precision"].append(corr)
                         scores["recall"].append(comp)
@@ -346,7 +354,7 @@ class Trainer:
                                 np.save(os.path.join(output_valid, f"pred_batch_{ib}_image_{image_ind}_epoch_{epoch}.npy"), pred_np)
                                 np.save(os.path.join(output_valid, f"label_batch_{ib}_image_{image_ind}_epoch_{epoch}.npy"), label_np)
                                 np.save(os.path.join(output_valid, f"image_batch_{ib}_image_{image_ind}_epoch_{epoch}.npy"), nt.from_torch(image_i))
-                                save_graph_txt(gt_graphs[image_ind], os.path.join(output_valid, f"graph_batch_{ib}_image_{image_ind}_epoch_{epoch}.txt"))
+                                save_graph_txt(gt_graphs_txt[image_ind], os.path.join(output_valid, f"graph_batch_{ib}_image_{image_ind}_epoch_{epoch}.txt"))
 
         scores["f1"] = np.nan_to_num(scores["f1"])
         pre_total = np.mean(scores["precision"])
@@ -580,7 +588,20 @@ if __name__ == "__main__":
             scheduler = torch.optim.lr_scheduler.LambdaLR(optimizer, lr_lambda)
 
         loss_function1 = nt.losses.MSELoss().to(device)
-        loss_function2 = nt.losses.DijkstraLoss_v4().to(device)
+        # loss_function2 = nt.losses.DijkstraLoss_v4().to(device)
+        
+        loss2_type = getattr(args, "loss2", "dij").lower()
+        if loss2_type == "cldice":
+            try:
+                from clDice import clDiceLoss
+            except ImportError:
+                from topoloss4neurons.clDice.cldice_loss.pytorch.cldice import soft_dice_cldice
+            loss_function2 = soft_dice_cldice(iter_=args.cldice_iter, alpha=args.cldice_alpha, smooth=args.cldice_smooth, exclude_background=args.cldice_exclude_background).to(device)
+            logger.info("Using soft_dice_cldice as loss_function2.")
+        else:
+            loss_function2 = nt.losses.DijkstraLoss_v4().to(device)
+            logger.info("Using DijkstraLoss_v4 as loss_function2.")
+
 
         checkpoint_dir = os.path.join(fold_output_dir, "checkpoints")
         print(f"Checkpoint directory: {checkpoint_dir}")
@@ -606,6 +627,7 @@ if __name__ == "__main__":
             scheduler=scheduler,
             training_initial_epoch_custom_loss=args.training_initial_epoch_custom_loss,
             validation_initial_epoch_apls=args.validation_initial_epoch_apls,
+            validation_initial_epoch_tls=args.validation_initial_epoch_tls,
             save_every=args.save_every,
             valid_every=args.valid_every,
             fold=fold_idx,
