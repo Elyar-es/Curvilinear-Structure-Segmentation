@@ -177,17 +177,22 @@ class Trainer:
                 if pred.shape[1] == 1:
                     labels = labels.unsqueeze(1)
                 data_point_count += labels.shape[0]
-                loss1 = self.loss_function1(pred, labels)
+                
+                if getattr(self.config, "loss2", "dij").lower() == "cldice":
+                    loss1 = torch.tensor(0.0, device=self.device)
+                else:
+                    loss1 = self.loss_function1(pred, labels)
+                
                 if epoch > self.training_initial_epoch_custom_loss:
                     if getattr(self.config, "loss2", "dij").lower() == "cldice":
                         loss2 = self.malis_lr * self.loss_function2((labels == 0).float(), pred)
                     else:
                         loss2 = self.malis_lr * self.loss_function2(pred, (labels == 0).float(), graphs)
-                    # loss2 = self.malis_lr * self.loss_function2(pred, (labels == 0).float(), graphs)
                     loss = loss1 + loss2
                     losses2.append(loss2.item())
                 else:
                     loss = loss1
+            
             losses1.append(loss1.item())
             losses.append(loss.item())
             self.scaler.scale(loss).backward()
@@ -253,9 +258,9 @@ class Trainer:
                     images = batch["image"]
                     labels = batch["distance"]
                     gt_graphs_txt = [txt_to_graph(g) for g in batch["graph"]]
-                    gt_graphs = [convert_graph_for_apls(g) for g in gt_graphs_txt]
+                    gt_graphs = [convert_graph_for_apls(g, is_gt=True) for g in gt_graphs_txt]
                     file_ids = batch["file_id"]
-                    
+
                     for image_ind, (image, label) in enumerate(zip(images, labels)):
                         if len(image.shape) == 3:
                             image = image.unsqueeze(0)
@@ -281,6 +286,8 @@ class Trainer:
                             pred_mask, label_mask, label_np, slack=self.config.correctness_slack
                         )
 
+                        apls_score = 0
+                        correct = tooshort = toolong = infeasible = 0
                         if epoch > self.validation_initial_epoch_apls:
                             # ===== APLS Calculation =====
                             try:
