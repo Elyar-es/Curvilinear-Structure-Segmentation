@@ -126,7 +126,7 @@ class Trainer:
 
     def load_checkpoint(self, resume_option):
         Ok = False
-        for s_t in self.save_types:
+        for s_t in self.save_types + ['no']:
             if resume_option in s_t:
                 Ok = True
                 break
@@ -179,17 +179,19 @@ class Trainer:
                 data_point_count += labels.shape[0]
                 
                 if getattr(self.config, "loss2", "dij").lower() == "cldice":
-                    loss1 = torch.tensor(0.0, device=self.device)
+                    loss1 = torch.zeros(1, device=self.device, requires_grad=True)
                 else:
                     loss1 = self.loss_function1(pred, labels)
-                
+
                 if epoch > self.training_initial_epoch_custom_loss:
                     if getattr(self.config, "loss2", "dij").lower() == "cldice":
                         loss2 = self.malis_lr * self.loss_function2((labels == 0).float(), pred)
                     else:
                         loss2 = self.malis_lr * self.loss_function2(pred, (labels == 0).float(), graphs)
+
                     loss = loss1 + loss2
                     losses2.append(loss2.item())
+
                 else:
                     loss = loss1
             
@@ -450,7 +452,8 @@ class Trainer:
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("--config_file", type=str, default="config.yaml")
-    parser.add_argument("--resume", type=str, choices=save_types, default="last")
+    parser.add_argument("--resume", type=str, choices=["no"] + save_types, default="no",
+                    help="Resume from checkpoint if not 'no'")
     parser.add_argument("--training_order", type=str, choices=["epoch_by_epoch", "fold_by_fold"],
                         default="fold_by_fold", help="Choose training order: 'epoch_by_epoch' (all folds per epoch) or 'fold_by_fold' (complete training for one fold before next)")
     # Added argument to enable wandb logging
@@ -640,10 +643,12 @@ if __name__ == "__main__":
             fold=fold_idx,
             config=args
         )
-        if args.resume != "no":
-            start_epoch = trainer.load_checkpoint(args.resume)
-        else:
-            start_epoch = 0
+
+        start_epoch = trainer.load_checkpoint(args.resume)
+
+        # if args.resume != "no":
+        # else:
+        #     start_epoch = 0
 
         trainers[fold_idx] = {"trainer": trainer, "current_epoch": start_epoch, "logger": logger}
     
