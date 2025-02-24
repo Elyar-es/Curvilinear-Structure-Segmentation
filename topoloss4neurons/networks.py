@@ -273,3 +273,83 @@ class UNetReg(nn.Module):
             raise
 
         return x
+
+
+
+class UNetBin(nn.Module):
+    def __init__(self, in_channels=1, m_channels=64, out_channels=2, n_convs=1,
+                 n_levels=3, dropout=0.0, batch_norm=False, upsampling='deconv',
+                 pooling="max", three_dimensional=False):
+        super().__init__()
+
+        assert n_levels>=1
+        assert n_convs>=1
+
+        self.in_channels = in_channels
+        self.m_channels = m_channels
+        self.out_channels = out_channels
+        self.n_convs = n_convs
+        self.n_levels = n_levels
+        self.dropout = dropout
+        self.batch_norm = batch_norm
+        self.upsampling = upsampling
+        self.pooling = pooling
+        self.three_dimensional = three_dimensional
+        _3d = three_dimensional
+
+        channels = [2**x*m_channels for x in range(0, self.n_levels+1)]
+
+        down_block = lambda inch, outch, is_first: DownBlock(inch, outch, is_first, n_convs,
+                                                             dropout, batch_norm, pooling,
+                                                             three_dimensional)
+        up_block = lambda inch: UpBlock(inch, n_convs, dropout, batch_norm,
+                                        upsampling, three_dimensional)
+
+        # === Down path ===
+        down_path = []
+        down_path.append(down_block(in_channels, channels[0], True))
+        for i, ch in enumerate(channels[1:-1]):
+            down_path.append(down_block(None, ch, False))
+
+        # === Bottom ===
+        bottom = []
+        bottom.append(down_block(None, channels[-1], False))
+
+        # === Up path ===
+        up_path = []
+        for i, ch in enumerate(reversed(channels[1:])):
+            up_path.append(up_block(ch))
+
+        self.down_path = nn.Sequential(*down_path)
+        self.bottom = nn.Sequential(*bottom)
+        self.up_path = nn.Sequential(*up_path)
+        self.last_layer = nn_Conv(_3d)(channels[0], out_channels, kernel_size=1, padding=0, bias=BIAS)
+
+    def forward(self, input):
+
+        try:
+            # === Down path ===
+            fmaps = [self.down_path[0](input)]
+            for i in range(1, len(self.down_path._modules)):
+                fmaps.append(self.down_path[i](fmaps[-1]))
+
+            # === Bottom ===
+            x = self.bottom(fmaps[-1])
+
+            # === Up path ===
+            for i in range(0, len(self.up_path._modules)):
+                x = self.up_path[i](x, fmaps[len(fmaps)-i-1])
+
+            # === Last ===
+            x = self.last_layer(x)
+            x = torch.sigmoid(x)
+
+        except Exception as e:
+            for i,dim in enumerate(input.shape[2:]):
+                if not verify_input_size(self.n_levels+1, size=dim):
+                    print("Dimension {} of input tensor is not divisible by 2 in each step.".format(i+2))
+                    possible_sizes = possible_input_size(self.n_levels+1, step=1, range=(dim//2,dim*2))
+                    print("Valid input sizes {}".format(possible_sizes))
+            raise
+
+        return x

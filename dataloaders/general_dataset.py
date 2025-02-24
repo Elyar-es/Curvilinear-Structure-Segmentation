@@ -7,6 +7,7 @@ import random
 from skimage.morphology import skeletonize
 import torch
 from utils.dataloader_helper import *
+import math
 
 # =============================================================================
 # Data Factory
@@ -17,7 +18,7 @@ class GeneralDataset(Dataset):
     def __init__(self, root_dir, dataset_name, fold=0, num_folds=3, 
                  fixed_test_size=51, fold_random_state=42, split="train", 
                  dist_thresh=20, crop_size=[512, 512], margin_size=[256, 256], 
-                 angle_range=(-180,180), prob_augment=12, save_inds_path=None):
+                 angle_range=(-180,180), prob_augment=12, save_inds_path=None, multiplier_size=8):
         """
         Args:
             root_dir (str): Path to dataset.
@@ -40,7 +41,7 @@ class GeneralDataset(Dataset):
         self.crop_size = crop_size
         self.margin_size = margin_size
         self.angle_range = angle_range
-        self.original_image_shape = None
+        self.multiplier_size = multiplier_size
 
         # Define dataset directories
         dataset_dir = os.path.join(self.root_dir, self.dataset_name)
@@ -52,7 +53,6 @@ class GeneralDataset(Dataset):
 
         # Get all file IDs
         all_files = sorted([f.replace("_image.npy", "") for f in os.listdir(self.image_dir) if f.endswith("_image.npy")])
-        self.original_image_shape = np.load(os.path.join(self.image_dir, all_files[0]+'_image.npy')).shape[-2:]
         
         random.seed(self.fold_random_state)
         random.shuffle(all_files)
@@ -156,29 +156,60 @@ class GeneralDataset(Dataset):
 
 
     def _apply_augmentation(self, image, label, distance, graph, skeleton, randomly=False):
-        """Applies augmentations: Crop → Rotate → Crop → Flip"""
-        ######### Config ################
-        angle = random.uniform(*self.angle_range)
-
-        crop_diag = int(np.ceil(np.sqrt(self.crop_size[0]**2 + self.crop_size[1]**2)))
-
-        # Determine valid starting coordinates for the first crop
+        """Applies augmentations. If image size is lower than 1.2*crop_size, pad and only flip;
+        otherwise perform crop → rotate → crop → flip."""
+        # Get image dimensions
         img_height, img_width = image.shape[1], image.shape[2]
+        
+        if img_height < 1.2 * self.crop_size[0] or img_width < 1.2 * self.crop_size[1]:
+            new_h = math.ceil(img_height / self.multiplier_size) * self.multiplier_size
+            new_w = math.ceil(img_width / self.multiplier_size) * self.multiplier_size
+            pad_h = new_h - img_height
+            pad_w = new_w - img_width
+
+            pad_top = pad_h // 2
+            pad_bottom = pad_h - pad_top
+            pad_left = pad_w // 2
+            pad_right = pad_w - pad_left
+            padding = [pad_left, pad_top, pad_right, pad_bottom]  # (left, top, right, bottom)
+            
+            padded_image = TF.pad(image, padding, fill=0)
+            padded_label = TF.pad(label, padding, fill=0)
+            padded_distance = TF.pad(distance, padding, fill=self.dist_thresh)
+            padded_skeleton = TF.pad(skeleton, padding, fill=0)
+
+            # Use a copy of the graph to avoid modifying the original.
+            padded_graph = update_graph_positions_for_padding(graph.copy(), pad_left, pad_top)
+
+            flip_direction = random.choice(["horizontal", "vertical"])
+            flipped_image = flip_image(padded_image, direction=flip_direction)
+            flipped_label = flip_skeleton(padded_label, direction=flip_direction)
+            flipped_distance = flip_skeleton(padded_distance, direction=flip_direction)
+            flipped_skeleton = flip_skeleton(padded_skeleton, direction=flip_direction)
+            # Now flip the graph relative to the full padded image dimensions:
+            padded_size = (padded_image.shape[1], padded_image.shape[2])
+            flipped_graph = flip_graph(padded_graph, direction=flip_direction, image_size=padded_size)
+
+            return flipped_image, flipped_label, flipped_distance, flipped_graph, flipped_skeleton
+
+
+        ######### Normal augmentation (crop → rotate → crop → flip) below #########
+        angle = random.uniform(*self.angle_range)
+        crop_diag = int(np.ceil(np.sqrt(self.crop_size[0]**2 + self.crop_size[1]**2)))
+        
+        # Determine valid starting coordinates for the first crop
         x_min = random.randint(0, max(0, img_width - crop_diag))
         y_min = random.randint(0, max(0, img_height - crop_diag))
         x_max = min(img_width, x_min + crop_diag)
         y_max = min(img_height, y_min + crop_diag)
-        #################################
+        
         if randomly or random.random() < self.prob_augment:
             cropped_image = image[:, y_min:y_max, x_min:x_max]
-            
             cropped_label = label[:, y_min:y_max, x_min:x_max]
-            cropped_distance = distance[:, y_min:y_max, x_min:x_max]            
+            cropped_distance = distance[:, y_min:y_max, x_min:x_max]
             cropped_skeleton = skeleton[:, y_min:y_max, x_min:x_max]
             cropped_graph = crop_graph(graph, x_min, y_min, x_max, y_max)
             
-            center = (cropped_skeleton.shape[1] // 2, cropped_skeleton.shape[0] // 2)
-
             rotated_cropped_image = rotate_image(cropped_image, angle)
             rotated_cropped_label = rotate_label(cropped_label, angle)
             rotated_cropped_distance = rotate_image(cropped_distance, angle).squeeze(0)
@@ -186,61 +217,57 @@ class GeneralDataset(Dataset):
             center = (cropped_image.shape[2] / 2, cropped_image.shape[1] / 2)
             rotated_cropped_graph = rotate_graph(cropped_graph, angle, center)
 
-            # Define the second crop within the first cropped region
+            # Define the second crop within the rotated image
             H, W = rotated_cropped_image.shape[1], rotated_cropped_image.shape[2]
-            center_x = W // 2
-            center_y = H // 2
+            center_x, center_y = W // 2, H // 2
             x_min2 = center_x - self.crop_size[0] // 2
             y_min2 = center_y - self.crop_size[1] // 2
             x_max2 = x_min2 + self.crop_size[0]
-            y_max2 = y_min2 + self.crop_size[1] 
-        
-            cropped_rotated_cropped_image = rotated_cropped_image[:, y_min2:y_max2, x_min2:x_max2]
-            cropped_rotated_cropped_label = rotated_cropped_label[y_min2:y_max2, x_min2:x_max2]
-            cropped_rotated_cropped_distance = rotated_cropped_distance[y_min2:y_max2, x_min2:x_max2]            
-            cropped_rotated_cropped_skeleton = rotated_cropped_skeleton[y_min2:y_max2, x_min2:x_max2]
-            cropped_rotated_cropped_graph = crop_graph(rotated_cropped_graph, x_min2, y_min2, x_max2, y_max2)
+            y_max2 = y_min2 + self.crop_size[1]
+            
+            cropped_rotated_image = rotated_cropped_image[:, y_min2:y_max2, x_min2:x_max2]
+            cropped_rotated_label = rotated_cropped_label[y_min2:y_max2, x_min2:x_max2]
+            cropped_rotated_distance = rotated_cropped_distance[y_min2:y_max2, x_min2:x_max2]
+            cropped_rotated_skeleton = rotated_cropped_skeleton[y_min2:y_max2, x_min2:x_max2]
+            cropped_rotated_graph = crop_graph(rotated_cropped_graph, x_min2, y_min2, x_max2, y_max2)
 
             flip_direction = random.choice(["horizontal", "vertical"])
-
-            flipped_image = flip_image(cropped_rotated_cropped_image, direction=flip_direction)
-            flipped_label = flip_skeleton(cropped_rotated_cropped_label, direction=flip_direction)
-            flipped_distance = flip_skeleton(cropped_rotated_cropped_distance, direction=flip_direction)
-            flipped_skeleton = flip_skeleton(cropped_rotated_cropped_skeleton, direction=flip_direction)
+            flipped_image = flip_image(cropped_rotated_image, direction=flip_direction)
+            flipped_label = flip_skeleton(cropped_rotated_label, direction=flip_direction)
+            flipped_distance = flip_skeleton(cropped_rotated_distance, direction=flip_direction)
+            flipped_skeleton = flip_skeleton(cropped_rotated_skeleton, direction=flip_direction)
             try:
-                flipped_graph = flip_graph(cropped_rotated_cropped_graph, direction=flip_direction)
-            except:
-                H, W = image.shape[1], image.shape[2]
-                center_x = W // 2
-                center_y = H // 2
+                flipped_graph = flip_graph(cropped_rotated_graph, direction=flip_direction)
+            except Exception:
+                # Fallback to center crop if graph flip fails.
+                center_x, center_y = img_width // 2, img_height // 2
                 x_min2 = center_x - self.crop_size[0] // 2
                 y_min2 = center_y - self.crop_size[1] // 2
                 x_max2 = x_min2 + self.crop_size[0]
-                y_max2 = y_min2 + self.crop_size[1] 
+                y_max2 = y_min2 + self.crop_size[1]
                 cropped_image = image[:, y_min2:y_max2, x_min2:x_max2]
                 cropped_label = label[:, y_min2:y_max2, x_min2:x_max2].squeeze(0)
                 cropped_distance = distance[:, y_min2:y_max2, x_min2:x_max2].squeeze(0)
                 cropped_skeleton = skeleton[:, y_min2:y_max2, x_min2:x_max2].squeeze(0)
                 cropped_graph = crop_graph(graph, x_min2, y_min2, x_max2, y_max2)
-                
-                return cropped_image, cropped_label, cropped_distance, cropped_graph, cropped_skeleton   
+                return cropped_image, cropped_label, cropped_distance, cropped_graph, cropped_skeleton
 
-            return flipped_image, flipped_label, flipped_distance, flipped_graph, flipped_skeleton 
+            return flipped_image, flipped_label, flipped_distance, flipped_graph, flipped_skeleton
+
         else:
-            H, W = image.shape[1], image.shape[2]
-            center_x = W // 2
-            center_y = H // 2
+            # If augmentation is not applied, perform a center crop
+            center_x, center_y = img_width // 2, img_height // 2
             x_min2 = center_x - self.crop_size[0] // 2
             y_min2 = center_y - self.crop_size[1] // 2
             x_max2 = x_min2 + self.crop_size[0]
-            y_max2 = y_min2 + self.crop_size[1] 
+            y_max2 = y_min2 + self.crop_size[1]
             cropped_image = image[:, y_min2:y_max2, x_min2:x_max2]
             cropped_label = label[:, y_min2:y_max2, x_min2:x_max2].squeeze(0)
             cropped_distance = distance[:, y_min2:y_max2, x_min2:x_max2].squeeze(0)
             cropped_skeleton = skeleton[:, y_min2:y_max2, x_min2:x_max2].squeeze(0)
             cropped_graph = crop_graph(graph, x_min2, y_min2, x_max2, y_max2)
-            # find_duplicate_positions(cropped_graph)
-            return cropped_image, cropped_label, cropped_distance, cropped_graph, cropped_skeleton        
+            return cropped_image, cropped_label, cropped_distance, cropped_graph, cropped_skeleton
+    
     
     
 def test_dataset(dataset, num_samples=3):
@@ -257,8 +284,8 @@ def test_dataset(dataset, num_samples=3):
         print(f"Image Shape: {sample['image'].shape}")
         print(f"Label Shape: {sample['label'].shape}")
         print(f"Distance Shape: {sample['distance'].shape}")
-        print(f"Graph Nodes: {len(sample['graph'].nodes())}")
-        print(f"Graph Edges: {len(sample['graph'].edges())}")
+        print(f"Graph Nodes: {len(txt_to_graph(sample['graph']).nodes())}")
+        print(f"Graph Edges: {len(txt_to_graph(sample['graph']).edges())}")
         print(f"Skeleton Shape: {sample['skeleton'].shape}")
 
         # Visualize Image, Skeleton, and Graph
@@ -266,14 +293,16 @@ def test_dataset(dataset, num_samples=3):
         plot_image(sample["label"], title="Label (Ground Truth)")
         plot_image(sample["distance"], title="Distance Map")
         plot_image(sample["skeleton"], title="Skeleton")
-        plot_graph(sample["graph"], title="Graph Representation")
+        plot_graph(txt_to_graph(sample['graph']), title="Graph Representation")
+
+        plot_image_graph(sample["image"], txt_to_graph(sample['graph']))
 
         print("-" * 50)
 
 
 if __name__ == "__main__":
     root_dir = "/home/ri/Desktop/Projects/ProcessedDatasets" 
-    dataset_name = "CREMI" 
+    dataset_name = "DRIVE" 
 
     train_dataset = GeneralDataset(
         root_dir=root_dir,
@@ -282,8 +311,12 @@ if __name__ == "__main__":
         num_folds=3,
         split="train",
         prob_augment=0.9999,  
-        crop_size=[512, 512],
+        crop_size=[256, 256],
         angle_range=(-180, 180),
+        fixed_test_size=0,
+        margin_size=[100,100],
+        save_inds_path='logs',
+        multiplier_size=12
     )
 
     test_dataset(train_dataset, num_samples=3)

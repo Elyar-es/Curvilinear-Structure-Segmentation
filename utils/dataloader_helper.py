@@ -355,42 +355,52 @@ def rotate_skeleton_torch(skeleton, angle):
 
     return skeletonize(rotated_skeleton)
 
-def flip_graph(graph, direction="horizontal"):
+def flip_graph(graph, direction="horizontal", image_size=None):
     """
     Flips a NetworkX graph either horizontally or vertically.
-
+    
+    If image_size is provided as a tuple (H, W), the graph nodes are flipped
+    relative to the full image dimensions. Otherwise, the graph's bounding box is used.
+    
     Parameters:
-        graph (networkx.Graph): Input graph with node positions.
-        direction (str): "horizontal" (default) or "vertical" flip.
-
+        graph (networkx.Graph): Input graph with node positions under 'pos'.
+        direction (str): "horizontal" or "vertical".
+        image_size (tuple, optional): (H, W) of the full image.
+        
     Returns:
-        networkx.Graph: Flipped graph with updated positions.
+        networkx.Graph: Flipped graph with updated node positions.
     """
-    # Get node positions
-    pos = nx.get_node_attributes(graph, "pos")
+    if image_size is not None:
+        H, W = image_size
+        flipped_pos = {}
+        for node, data in graph.nodes(data=True):
+            x, y = data["pos"]
+            if direction == "horizontal":
+                # Flip relative to the full width of the padded image.
+                flipped_pos[node] = (W - x, y)
+            elif direction == "vertical":
+                flipped_pos[node] = (x, H - y)
+            else:
+                raise ValueError("Invalid flip direction. Use 'horizontal' or 'vertical'.")
+        flipped_graph = graph.copy()
+        nx.set_node_attributes(flipped_graph, flipped_pos, "pos")
+        return flipped_graph
+    else:
+        # Fallback: flip relative to the graph's bounding box.
+        pos = nx.get_node_attributes(graph, "pos")
+        x_vals, y_vals = zip(*pos.values())
+        x_min, x_max = min(x_vals), max(x_vals)
+        y_min, y_max = min(y_vals), max(y_vals)
+        flipped_pos = {}
+        for node, (x, y) in pos.items():
+            if direction == "horizontal":
+                flipped_pos[node] = (x_max - (x - x_min), y)
+            elif direction == "vertical":
+                flipped_pos[node] = (x, y_max - (y - y_min))
+        flipped_graph = graph.copy()
+        nx.set_node_attributes(flipped_graph, flipped_pos, "pos")
+        return flipped_graph
 
-    # Compute graph bounding box
-    x_vals, y_vals = zip(*pos.values())
-    x_min, x_max = min(x_vals), max(x_vals)
-    y_min, y_max = min(y_vals), max(y_vals)
-
-    # Flip positions
-    flipped_pos = {}
-    for node, (x, y) in pos.items():
-        if direction == "horizontal":
-            flipped_pos[node] = (x_max - (x - x_min), y)
-        elif direction == "vertical":
-            flipped_pos[node] = (x, y_max - (y - y_min))
-        else:
-            raise ValueError("Invalid flip direction. Use 'horizontal' or 'vertical'.")
-
-    # Create a new graph with flipped positions
-    flipped_graph = nx.Graph()
-    flipped_graph.add_nodes_from(graph.nodes(data=True))
-    flipped_graph.add_edges_from(graph.edges(data=True))
-    nx.set_node_attributes(flipped_graph, flipped_pos, "pos")
-
-    return flipped_graph
 
 def flip_image(image, direction="horizontal"):
     """
@@ -435,6 +445,7 @@ def flip_skeleton(skeleton, direction="horizontal"):
         raise ValueError("Invalid flip direction. Use 'horizontal' or 'vertical'.")
     
     # Ensure conversion to tensor
+    flipped = np.ascontiguousarray(flipped.copy())
     return torch.tensor(np.ascontiguousarray(flipped), dtype=torch.float32)
 
 def plot_graph(graph, title="Graph Visualization"):
@@ -473,40 +484,86 @@ def plot_graph(graph, title="Graph Visualization"):
     plt.show()
 
 def plot_image(image, title="Image"):
-    """Displays a single-channel grayscale image."""
+    """Displays an image. If the image has 3 channels, it is assumed to be RGB."""
     plt.figure(figsize=(5, 5))
-    plt.imshow(image.squeeze(), cmap="gray")
+    
+    # Convert torch tensor to numpy if necessary
+    if isinstance(image, torch.Tensor):
+        image = image.cpu().numpy()
+    
+    # If the image is in channels-first format and has 3 channels, transpose it.
+    if image.ndim == 3:
+        if image.shape[0] == 1:
+            # Single-channel (grayscale)
+            image = image.squeeze(0)
+            plt.imshow(image, cmap="gray")
+        elif image.shape[0] == 3:
+            # 3-channel image (assumed RGB)
+            image = np.transpose(image, (1, 2, 0))
+            plt.imshow(image)
+        else:
+            # Other cases: try squeezing and showing as grayscale
+            plt.imshow(image.squeeze(), cmap="gray")
+    else:
+        # For images already in (H, W) format
+        plt.imshow(image, cmap="gray")
+    
     plt.title(title)
     plt.axis("off")
     plt.show()
 
+
 def plot_image_graph(image, graph, title="Image & Graph Overlay"):
     """
-    Plots a grayscale image with a NetworkX graph overlay.
-
+    Plots an image with a NetworkX graph overlay.
+    
+    If the image is in channels-first format (C, H, W):
+      - A single channel (C == 1) is displayed as a grayscale image.
+      - Three channels (C == 3) are transposed to (H, W, 3) and displayed as RGB.
+    If the image is already in (H, W) or (H, W, C) format, it is displayed directly.
+    
     Parameters:
-        image (torch.Tensor or np.ndarray): The image in shape (C, H, W) or (H, W).
+        image (torch.Tensor or np.ndarray): The image in shape (C, H, W), (H, W), or (H, W, C).
         graph (networkx.Graph): The graph with node positions.
         title (str): Title of the plot.
     """
-    # Convert PyTorch tensor to NumPy if needed
+    # Convert torch tensor to numpy if necessary.
     if isinstance(image, torch.Tensor):
         image = image.cpu().numpy()
 
-    # Ensure image is in (H, W) format for grayscale display
-    if image.ndim == 3 and image.shape[0] == 1:  # Shape (1, H, W)
-        image = image.squeeze(0)  # Convert to (H, W)
+    # Handle different image shapes.
+    if image.ndim == 3:
+        # Check if channels-first.
+        if image.shape[0] in [1, 3]:
+            if image.shape[0] == 1:
+                # Single-channel: squeeze to (H, W)
+                image = image.squeeze(0)
+            else:
+                # Three-channel (RGB): transpose to (H, W, C)
+                image = np.transpose(image, (1, 2, 0))
+    elif image.ndim == 2:
+        # Already in (H, W) format.
+        pass
+    else:
+        raise ValueError(f"Unexpected image shape: {image.shape}")
 
-    # Get node positions
+    # Get node positions from the graph.
     pos = nx.get_node_attributes(graph, "pos")
 
-    # Create plot
+    # Create plot.
     plt.figure(figsize=(6, 6))
-
-    # Plot image as background
-    plt.imshow(image, cmap="gray", alpha=0.5)  # Transparency for visibility
-
-    # Plot graph overlay
+    
+    # Plot the image background.
+    if image.ndim == 2:
+        # Grayscale image.
+        plt.imshow(image, cmap="gray", alpha=0.5)
+    elif image.ndim == 3 and image.shape[2] == 3:
+        # RGB image.
+        plt.imshow(image, alpha=0.5)
+    else:
+        plt.imshow(image, alpha=0.5)
+    
+    # Overlay the graph.
     nx.draw(graph, pos, with_labels=False, node_size=20, edge_color="red", alpha=0.7)
 
     plt.title(title)
@@ -767,3 +824,49 @@ def load_gt_paths(base_dir, dataset_name):
     else:
         print(f"Ground truth paths not found at {path}. Re-run save_gt_paths().")
         return None
+
+def update_graph_positions_for_padding(graph, pad_left, pad_top):
+    """
+    Updates the node positions in the graph to account for image padding.
+
+    Args:
+        graph (networkx.Graph): Graph where each node has a 'pos' attribute as a tuple (x, y).
+        pad_left (int): The amount of padding added to the left side of the image.
+        pad_top (int): The amount of padding added to the top of the image.
+
+    Returns:
+        networkx.Graph: The graph with updated node positions.
+    """
+    for node in graph.nodes:
+        if 'pos' in graph.nodes[node]:
+            x, y = graph.nodes[node]['pos']
+            graph.nodes[node]['pos'] = (x + pad_left, y + pad_top)
+    return graph
+
+def txt_to_graph(filecontent):
+    G = nx.Graph()
+    lines = filecontent.strip().splitlines()
+    switch = True  
+    node_index = 0
+    
+    for line in lines:
+        line = line.strip()
+        if len(line) == 0 and switch:
+            switch = False
+            continue
+        
+        if switch:
+            try:
+                x, y = line.split()
+                G.add_node(node_index, pos=(float(x), float(y)))
+                node_index += 1
+            except ValueError:
+                raise ValueError(f"Error parsing node line: {line}")
+        else:
+            try:
+                idx_node1, idx_node2 = line.split()
+                G.add_edge(int(idx_node1), int(idx_node2))
+            except ValueError:
+                raise ValueError(f"Error parsing edge line: {line}")
+    
+    return G

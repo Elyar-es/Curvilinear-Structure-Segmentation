@@ -11,7 +11,7 @@ from torch.utils.data import DataLoader
 import wandb
 import networktraining as nt
 import topoloss4neurons
-from topoloss4neurons.networks import UNet
+from topoloss4neurons.networks import UNet, UNetBin
 from graph_from_skeleton.utils import txt_to_graph, save_graph_txt
 from graph_from_skeleton.graph_from_skeleton import graph_from_skeleton
 from topoloss4neurons.scores.toolong_tooshort_score import toolong_tooshort_score, create_graph
@@ -168,7 +168,7 @@ class Trainer:
             self.optimizer.zero_grad()
             with torch.amp.autocast("cuda" if torch.cuda.is_available() else "cpu", enabled=self.use_amp):
                 images = batch["image"].to(self.device)
-                labels = batch["distance"].to(self.device)
+                labels = batch[self.config.label].to(self.device)
                 graphs = [txt_to_graph(g) for g in batch["graph"]]
                 pred = self.model(images)
                 # for iiii in range(len(images)):
@@ -258,7 +258,7 @@ class Trainer:
             with torch.amp.autocast("cuda" if torch.cuda.is_available() else "cpu", enabled=self.use_amp):
                 for ib, batch in enumerate(data_loader):
                     images = batch["image"]
-                    labels = batch["distance"]
+                    labels = batch[self.config.label]
                     gt_graphs_txt = [txt_to_graph(g) for g in batch["graph"]]
                     gt_graphs = [convert_graph_for_apls(g, is_gt=True) for g in gt_graphs_txt]
                     file_ids = batch["file_id"]
@@ -282,7 +282,16 @@ class Trainer:
                         label_np = nt.from_torch(label)
                         
                         label_mask = label_np == 0
-                        pred_mask = pred_np < 2
+                        
+                        pred_mask = pred_np
+
+                        if 'prediction_mask_threshold_upper' in self.config:
+                            print('prediction_mask_threshold_upper is set')
+                            pred_mask = pred_np < self.config.prediction_mask_threshold_upper
+                        if 'prediction_mask_threshold_lower' in self.config:
+                            print('prediction_mask_threshold_lower is set')
+                            pred_mask = pred_np > self.config.prediction_mask_threshold_lower
+                        
 
                         corr, comp, qual = topoloss4neurons.correctness_completeness_quality(
                             pred_mask, label_mask, label_np, slack=self.config.correctness_slack
@@ -536,7 +545,8 @@ if __name__ == "__main__":
             fixed_test_size=args.fixed_test_size,
             margin_size=args.margin_size,
             fold_random_state=getattr(args, "fold_random_state", 42),
-            save_inds_path=getattr(args, "save_inds_path", 'logs/')
+            save_inds_path=getattr(args, "save_inds_path", 'logs/'),
+            multiplier_size=args.multiplier_size
         )
         val_dataset = GeneralDataset(
             root_dir=args.root_dir,
@@ -551,7 +561,8 @@ if __name__ == "__main__":
             fixed_test_size=args.fixed_test_size,
             margin_size=args.margin_size,
             fold_random_state=getattr(args, "fold_random_state", 42),
-            save_inds_path=getattr(args, "save_inds_path", 'logs/')
+            save_inds_path=getattr(args, "save_inds_path", 'logs/'),
+            multiplier_size=args.multiplier_size
         )
         test_dataset = GeneralDataset(
             root_dir=args.root_dir,
@@ -566,7 +577,8 @@ if __name__ == "__main__":
             fixed_test_size=args.fixed_test_size,
             margin_size=args.margin_size,
             fold_random_state=getattr(args, "fold_random_state", 42),
-            save_inds_path=getattr(args, "save_inds_path", 'logs/')
+            save_inds_path=getattr(args, "save_inds_path", 'logs/'),
+            multiplier_size=args.multiplier_size
         )
         train_loader = DataLoader(train_dataset, batch_size=args.batch_size, shuffle=True, num_workers=4)
         val_loader = DataLoader(val_dataset, batch_size=args.batch_size, shuffle=False, num_workers=4)
@@ -576,19 +588,32 @@ if __name__ == "__main__":
         logger.info(f"Using device: {device}")
 
         out_channels = args.num_classes
-        model = UNet(
-            in_channels=args.in_channels,
-            m_channels=args.m_channels,
-            out_channels=out_channels,
-            n_convs=args.n_convs,
-            n_levels=args.n_levels,
-            dropout=args.dropout,
-            batch_norm=args.batch_norm,
-            upsampling=args.upsampling,
-            pooling=args.pooling,
-            three_dimensional=args.three_dimensional
-        ).to(device)
-
+        if args.network_name.lower() == 'unet':
+            model = UNet(
+                in_channels=args.in_channels,
+                m_channels=args.m_channels,
+                out_channels=out_channels,
+                n_convs=args.n_convs,
+                n_levels=args.n_levels,
+                dropout=args.dropout,
+                batch_norm=args.batch_norm,
+                upsampling=args.upsampling,
+                pooling=args.pooling,
+                three_dimensional=args.three_dimensional
+            ).to(device)
+        elif args.network_name.lower() == 'unetbin':
+            model = UNetBin(
+                in_channels=args.in_channels,
+                m_channels=args.m_channels,
+                out_channels=out_channels,
+                n_convs=args.n_convs,
+                n_levels=args.n_levels,
+                dropout=args.dropout,
+                batch_norm=args.batch_norm,
+                upsampling=args.upsampling,
+                pooling=args.pooling,
+                three_dimensional=args.three_dimensional
+            ).to(device)
         wandb.watch(model, log="all", log_freq=args.wandb_freq)
 
         optimizer = optim.Adam(model.parameters(), lr=args.lr, weight_decay=args.weight_decay)
