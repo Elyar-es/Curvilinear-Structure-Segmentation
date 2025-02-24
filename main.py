@@ -185,9 +185,16 @@ class Trainer:
 
                 if epoch > self.training_initial_epoch_custom_loss:
                     if getattr(self.config, "loss2", "dij").lower() == "cldice":
-                        loss2 = self.malis_lr * self.loss_function2((labels == 0).float(), pred)
+                        if self.config.label == 'distance':
+                            loss2 = self.malis_lr * self.loss_function2((labels == 0).float(), pred)
+                        else:
+                            loss2 = self.malis_lr * self.loss_function2(labels, pred)
                     else:
-                        loss2 = self.malis_lr * self.loss_function2(pred, (labels == 0).float(), graphs)
+                        if self.config.label == 'distance':
+                            loss2 = self.malis_lr * self.loss_function2(pred, (labels == 0).float(), graphs)
+                        else:
+                            loss2 = self.malis_lr * self.loss_function2(pred, labels, graphs)
+                        
 
                     loss = loss1 + loss2
                     losses2.append(loss2.item())
@@ -281,7 +288,9 @@ class Trainer:
                         preds.append(pred_np)
                         label_np = nt.from_torch(label)
                         
-                        label_mask = label_np == 0
+                        label_mask = label_np
+                        if self.config.label == 'distance':
+                            label_mask = label_np == 0
                         
                         pred_mask = pred_np
 
