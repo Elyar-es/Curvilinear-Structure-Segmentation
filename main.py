@@ -186,6 +186,16 @@ class Trainer:
                 if epoch > self.training_initial_epoch_custom_loss:
                     if getattr(self.config, "loss2", "dij").lower() == "cldice":
                         if self.config.label == 'distance':
+                            # print(len(labels))
+                            # from matplotlib import pyplot as plt
+                            # plt.imshow(nt.from_torch(labels[0])[0,0]==0)
+                            # plt.show()
+                            # plt.imshow(nt.from_torch(labels[1])[0,0]==0)
+                            # plt.show()
+                            # plt.imshow(nt.from_torch(labels[2])[0,0]==0)
+                            # plt.show()
+                            # plt.imshow(nt.from_torch(labels[3])[0,0]==0)
+                            # plt.show()
                             loss2 = self.malis_lr * self.loss_function2((labels == 0).float(), pred)
                         else:
                             loss2 = self.malis_lr * self.loss_function2(labels, pred)

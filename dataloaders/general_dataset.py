@@ -183,9 +183,9 @@ class GeneralDataset(Dataset):
 
             flip_direction = random.choice(["horizontal", "vertical"])
             flipped_image = flip_image(padded_image, direction=flip_direction)
-            flipped_label = flip_skeleton(padded_label, direction=flip_direction)
-            flipped_distance = flip_skeleton(padded_distance, direction=flip_direction)
-            flipped_skeleton = flip_skeleton(padded_skeleton, direction=flip_direction)
+            flipped_label = flip_skeleton(padded_label[0], direction=flip_direction)
+            flipped_distance = flip_skeleton(padded_distance[0], direction=flip_direction)
+            flipped_skeleton = flip_skeleton(padded_skeleton[0], direction=flip_direction)
             # Now flip the graph relative to the full padded image dimensions:
             padded_size = (padded_image.shape[1], padded_image.shape[2])
             flipped_graph = flip_graph(padded_graph, direction=flip_direction, image_size=padded_size)
