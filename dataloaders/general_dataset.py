@@ -270,13 +270,13 @@ class GeneralDataset(Dataset):
     
     
     
-def test_dataset(dataset, num_samples=3):
+def test_dataset(dataset, num_samples=None):
     """
     Tests dataset by visualizing images, skeletons, and graphs before and after augmentation.
     """
     print(f"Testing dataset with {len(dataset)} samples...\n")
 
-    for i in range(num_samples):
+    for i in range(num_samples if num_samples else len(dataset)):
         sample = dataset[i]
         print(f"Image Shape: {sample['image'].shape}")  # Expect [1, 512, 512]
         print('-'*30)
@@ -289,19 +289,19 @@ def test_dataset(dataset, num_samples=3):
         print(f"Skeleton Shape: {sample['skeleton'].shape}")
 
         # Visualize Image, Skeleton, and Graph
-        plot_image(sample["image"], title="Image")
+        # plot_image(sample["image"], title="Image")
         plot_image(sample["label"], title="Label (Ground Truth)")
-        plot_image(sample["distance"], title="Distance Map")
-        plot_image(sample["skeleton"], title="Skeleton")
-        plot_graph(txt_to_graph(sample['graph']), title="Graph Representation")
+        # plot_image(sample["distance"], title="Distance Map")
+        # plot_image(sample["skeleton"], title="Skeleton")
+        # plot_graph(txt_to_graph(sample['graph']), title="Graph Representation")
 
-        plot_image_graph(sample["image"], txt_to_graph(sample['graph']))
+        # plot_image_graph(sample["image"], txt_to_graph(sample['graph']))
 
         print("-" * 50)
 
 
 if __name__ == "__main__":
-    root_dir = "/home/ri/Desktop/Projects/ProcessedDatasets" 
+    root_dir = "/home/ri/Desktop/Projects/server_datasets/" 
     dataset_name = "DRIVE" 
 
     train_dataset = GeneralDataset(
@@ -309,14 +309,50 @@ if __name__ == "__main__":
         dataset_name=dataset_name,
         fold=0,
         num_folds=3,
-        split="train",
-        prob_augment=0.9999,  
-        crop_size=[256, 256],
+        split="val",
+        prob_augment=1,  
+        crop_size=[512, 512],
         angle_range=(-180, 180),
         fixed_test_size=0,
         margin_size=[100,100],
         save_inds_path='logs',
-        multiplier_size=12
+        multiplier_size=8
     )
+    # test_dataset(train_dataset, num_samples=3)
+    test_dataset(train_dataset)
 
-    test_dataset(train_dataset, num_samples=3)
+    print('fofofofofofo')
+
+    train_dataset = GeneralDataset(
+        root_dir=root_dir,
+        dataset_name=dataset_name,
+        fold=1,
+        num_folds=3,
+        split="val",
+        prob_augment=1,  
+        crop_size=[512, 512],
+        angle_range=(-180, 180),
+        fixed_test_size=0,
+        margin_size=[100,100],
+        save_inds_path='logs',
+        multiplier_size=8
+    )
+    test_dataset(train_dataset)
+
+    print('fofofofofofo')
+
+    train_dataset = GeneralDataset(
+        root_dir=root_dir,
+        dataset_name=dataset_name,
+        fold=2,
+        num_folds=3,
+        split="val",
+        prob_augment=1,  
+        crop_size=[512, 512],
+        angle_range=(-180, 180),
+        fixed_test_size=0,
+        margin_size=[100,100],
+        save_inds_path='logs',
+        multiplier_size=8
+    )
+    test_dataset(train_dataset)
