@@ -2,7 +2,7 @@ import torch
 from torch import nn
 from .utils import torch_version_major, torch_version_minor
 import networkx as nx
-# import malis as m
+import malis as m
 from scipy.ndimage.morphology import binary_dilation as bind
 from skimage import measure
 import numpy as np

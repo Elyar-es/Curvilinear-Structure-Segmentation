@@ -178,8 +178,8 @@ class Trainer:
                     labels = labels.unsqueeze(1)
                 data_point_count += labels.shape[0]
 
-                logger.warning(f'labels.shape {labels.shape}')
-                logger.warning(f'pred.shape {pred.shape}')
+                # logger.warning(f'labels.shape {labels.shape}')
+                # logger.warning(f'pred.shape {pred.shape}')
 
                 
                 if getattr(self.config, "loss2", "dij").lower() == "cldice":
