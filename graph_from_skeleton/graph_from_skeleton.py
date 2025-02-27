@@ -50,7 +50,8 @@ def compute_angle_degree(c, p0, p1):
 def distance_point_line(c,p0,p1):
     return np.linalg.norm(np.cross(p0-c, c-p1))/np.linalg.norm(p1-p0)
 
-def decimate_nodes_ramer_douglas_peucker(G, epsilon=5, verbose=True):
+def decimate_nodes_ramer_douglas_peucker(G, epsilon=5, verbose=False):
+    verbose=False
     import rdp
 
     H = copy.deepcopy(G)
@@ -65,7 +66,7 @@ def decimate_nodes_ramer_douglas_peucker(G, epsilon=5, verbose=True):
                 delta = time.time()-start
                 if delta>5:
                     start = time.time()
-                    print("Remaining nodes:", len(H.nodes()))
+                    # print("Remaining nodes:", len(H.nodes()))
 
             ajacent_nodes = list(nx.neighbors(H, n))
             if n in ajacent_nodes:
@@ -81,8 +82,8 @@ def decimate_nodes_ramer_douglas_peucker(G, epsilon=5, verbose=True):
         if not f():
             break
 
-    if verbose:
-        print("Finished. Remaining nodes:", len(H.nodes()))
+    # if verbose:
+        # print("Finished. Remaining nodes:", len(H.nodes()))
 
     return H
 
@@ -110,13 +111,13 @@ def decimate_nodes_angle_distance(G, angle_range=(110,240), dist=0.3, verbose=Tr
         return changed
 
     while True:
-        if verbose:
-            print("Remaining nodes:", len(H.nodes()))
+        # if verbose:
+            # print("Remaining nodes:", len(H.nodes()))
         if not f():
             break
 
-    if verbose:
-        print("Finished. Remaining nodes:", len(H.nodes()))
+    # if verbose:
+        # print("Finished. Remaining nodes:", len(H.nodes()))
 
     return H
 
@@ -157,13 +158,13 @@ def remove_close_nodes(G, dist=10, verbose=True):
         return changed
 
     while True:
-        if verbose:
-            print("Remaining nodes:", len(H.nodes()))
+        # if verbose:
+            # print("Remaining nodes:", len(H.nodes()))
         if not _remove_close_nodes():
             break
 
-    if verbose:
-        print("Finished. Remaining nodes:", len(H.nodes()))
+    # if verbose:
+        # print("Finished. Remaining nodes:", len(H.nodes()))
 
     return H
 
@@ -205,13 +206,13 @@ def merge_close_intersections(G, dist=10, verbose=True):
         return changed
 
     while True:
-        if verbose:
-            print("Remaining nodes:", len(H.nodes()))
+        # if verbose:
+            # print("Remaining nodes:", len(H.nodes()))
         if not _merge_close_intersections():
             break
 
-    if verbose:
-        print("Finished. Remaining nodes:", len(H.nodes()))
+    # if verbose:
+        # print("Finished. Remaining nodes:", len(H.nodes()))
 
     return H
 
@@ -233,26 +234,26 @@ def graph_from_skeleton(skeleton, angle_range=(135,225), dist_line=3,
         two nodes that are connected by an edge are "merged" if their distance is
         lower than this value.
     """
-    if verbose: print("Creation of densly connected graph.")
+    # if verbose: print("Creation of densly connected graph.")
     G = pixel_graph(skeleton)
 
     for i in range(max_passes):
 
-        if verbose: print("Pass {}:".format(i))
+        # if verbose: print("Pass {}:".format(i))
 
         n = len(G.nodes())
 
-        if verbose: print("\tFirst decimation of nodes.")
+        # if verbose: print("\tFirst decimation of nodes.")
         G = decimate_nodes_angle_distance(G, angle_range, dist_line, verbose)
 
-        if verbose: print("\tFirst removing close nodes.")
+        # if verbose: print("\tFirst removing close nodes.")
         G = remove_close_nodes(G, dist_node, verbose)
 
 
-        if verbose: print("\tRemoving short danglings.")
+        # if verbose: print("\tRemoving short danglings.")
         G = remove_small_dangling(G, length=dist_node)
 
-        if verbose: print("\tMerging close intersections.")
+        # if verbose: print("\tMerging close intersections.")
         G = merge_close_intersections(G, dist_node, verbose)
 
         if n==len(G.nodes()):

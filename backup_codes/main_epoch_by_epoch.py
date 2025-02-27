@@ -212,7 +212,7 @@ class Trainer:
                         label_np = nt.from_torch(label)
                         label_mask = label_np == 0
                         pred_mask = pred_np < 2
-                        corr, comp, qual = topoloss4neurons.correctness_completeness_quality(pred_mask, label_mask, label_np, slack=3)
+                        corr, comp, qual = topoloss4neurons.correctness_completeness_quality(pred_mask, label_mask, slack=3)
                         scores["precision"].append(corr)
                         scores["recall"].append(comp)
                         scores["f1"].append(qual)

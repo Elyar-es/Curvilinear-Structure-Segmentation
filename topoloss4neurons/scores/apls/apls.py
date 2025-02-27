@@ -473,13 +473,13 @@ def insert_point_into_G(G_, point, node_id=100000, max_distance_meters=5,
         split_line = cut_linestring(line_geom, line_proj)
         # line1, line2, cp = cut_linestring(line_geom, line_proj)
         if split_line is None:
-            print("Failure in cut_linestring()...")
-            print("type(split_line):", type(split_line))
-            print("split_line:", split_line)
-            print("line_geom:", line_geom)
-            print("line_geom.length:", line_geom.length)
-            print("line_proj:", line_proj)
-            print("min_dist:", min_dist)
+            # print("Failure in cut_linestring()...")
+            # print("type(split_line):", type(split_line))
+            # print("split_line:", split_line)
+            # print("line_geom:", line_geom)
+            # print("line_geom.length:", line_geom.length)
+            # print("line_proj:", line_proj)
+            # print("min_dist:", min_dist)
             return G_, {}, 0, 0
 
         if verbose:
@@ -548,14 +548,14 @@ def insert_point_into_G(G_, point, node_id=100000, max_distance_meters=5,
                 edge_props_line1['geometry'] = line1
                 # make sure length is zero
                 if line1.length > buff:
-                    print("Nodes should be coincident and length 0!")
-                    print("  line1.length:", line1.length)
-                    print("  x_u, y_u :", x_u, y_u)
-                    print("  x_v, y_v :", x_v, y_v)
-                    print("  x_p, y_p :", x_p, y_p)
-                    print("  new_point:", new_point)
-                    print("  Point(outnode_x, outnode_y):",
-                          Point(outnode_x, outnode_y))
+                    # print("Nodes should be coincident and length 0!")
+                    # print("  line1.length:", line1.length)
+                    # print("  x_u, y_u :", x_u, y_u)
+                    # print("  x_v, y_v :", x_v, y_v)
+                    # print("  x_p, y_p :", x_p, y_p)
+                    # print("  new_point:", new_point)
+                    # print("  Point(outnode_x, outnode_y):",
+                        #   Point(outnode_x, outnode_y))
                     return
 
                 # add edge of length 0 from new node to neareest existing node
@@ -707,10 +707,10 @@ def insert_control_points(G_, control_points, max_distance_meters=10,
             print("Infinity in coords!:", x, y)
             return
         
-        if verbose:
-            if (i % 20) == 0:
-                print(i, "/", len(control_points),
-                    "Insert control point:", node_id, "x =", x, "y =", y)
+        # if verbose:
+            # if (i % 20) == 0:
+                # print(i, "/", len(control_points),
+                    # "Insert control point:", node_id, "x =", x, "y =", y)
         point = Point(x, y)
 
         # if large graph, determine nearby nodes
@@ -739,7 +739,7 @@ def insert_control_points(G_, control_points, max_distance_meters=10,
             new_ys.append(ynew)
 
     t1 = time.time()
-    print("Time to run insert_control_points():", t1-t0, "seconds")
+    # print("Time to run insert_control_points():", t1-t0, "seconds")
     return Gout, new_xs, new_ys
 
 
@@ -893,7 +893,7 @@ def create_graph_midpoints(G_, linestring_delta=50, is_curved_eps=0.03,
 
 ###############################################################################
 def _clean_sub_graphs(G_, min_length=80, max_nodes_to_skip=100,
-                      weight='length', verbose=True,
+                      weight='length', verbose=False,
                       super_verbose=False):
     """
     Remove subgraphs with a max path length less than min_length,
@@ -1573,7 +1573,7 @@ def make_graphs_yuge(G_gt, G_p,
                      max_nodes=500,
                      max_snap_dist=4,
                      allow_renaming=True,
-                     verbose=True, super_verbose=False):
+                     verbose=False, super_verbose=False):
     """
     Match nodes in large ground truth and propsal graphs, and get paths.
 
@@ -1630,16 +1630,16 @@ def make_graphs_yuge(G_gt, G_p,
     """
     
     t0 = time.time()
-    print("Executing make_graphs_yuge()...")
+    # print("Executing make_graphs_yuge()...")
 
-    print("Ensure G_gt 'geometry' is a shapely geometry, not a linestring...")
+    # print("Ensure G_gt 'geometry' is a shapely geometry, not a linestring...")
     for i, (u, v, key, data) in enumerate(G_gt.edges(keys=True, data=True)):
         if i == 0:
-            try:
-                print(("u,v,key,data:", u, v, key, data))
-            except:
+            # try:
+                # print(("u,v,key,data:", u, v, key, data))
+            # except:
                 pass
-            print(("  type data['geometry']:", type(data['geometry'])))
+            # print(("  type data['geometry']:", type(data['geometry'])))
         try:
             line = data['geometry']
         except:
@@ -1647,11 +1647,12 @@ def make_graphs_yuge(G_gt, G_p,
         if type(line) == str:  # or type(line) == unicode:
             data['geometry'] = shapely.wkt.loads(line)
 
-    print("Ensure G_p 'geometry' is a shapely geometry, not a linestring...")
+    # print("Ensure G_p 'geometry' is a shapely geometry, not a linestring...")
     for i, (u, v, key, data) in enumerate(G_p.edges(keys=True, data=True)):
         if i == 0:
-            print(("u,v,key,data:", u, v, key, data))
-            print(("  type data['geometry']:", type(data['geometry'])))
+            # print(("u,v,key,data:", u, v, key, data))
+            # print(("  type data['geometry']:", type(data['geometry'])))
+            pass
         try:
             line = data['geometry']
         except:
@@ -1663,36 +1664,40 @@ def make_graphs_yuge(G_gt, G_p,
     G_gt_cp = G_gt.to_undirected()
     # G_gt_cp = create_edge_linestrings(G_gt.to_undirected())
     if verbose:
-        print("len(G_gt.nodes()):", len(G_gt_cp.nodes()))
-        print("len(G_gt.edges()):", len(G_gt_cp.edges()))
+        # print("len(G_gt.nodes()):", len(G_gt_cp.nodes()))
+        # print("len(G_gt.edges()):", len(G_gt_cp.edges()))
         # print("G_gt.nodes():", G_gt_cp.nodes())
         # print("G_gt.edges()):", G_gt_cp.edges())
         # gt node and edge props
         node = random.choice(list(G_gt.nodes()))
-        print("node:", node, "G_gt random node props:", G_gt.nodes[node])
+        # print("node:", node, "G_gt random node props:", G_gt.nodes[node])
         edge_tmp = random.choice(list(G_gt.edges()))
-        print("G_gt edge_tmp:", edge_tmp)
+        # print("G_gt edge_tmp:", edge_tmp)
         try:
-            print("edge:", edge_tmp, "G_gt random edge props:",
-                  G_gt.edges[edge_tmp[0]][edge_tmp[1]])
+            pass
+            # print("edge:", edge_tmp, "G_gt random edge props:",
+                #   G_gt.edges[edge_tmp[0]][edge_tmp[1]])
         except:
             try:
-                print("edge:", edge_tmp, "G_gt random edge props:",
-                  G_gt.edges[edge_tmp[0], edge_tmp[1], 0])
+                # print("edge:", edge_tmp, "G_gt random edge props:",
+                #   G_gt.edges[edge_tmp[0], edge_tmp[1], 0])
+                pass
             except:
                 pass
         # prop node and edge props
         node = random.choice(list(G_p.nodes()))
-        print("node:", node, "G_p random node props:", G_p.nodes[node])
+        # print("node:", node, "G_p random node props:", G_p.nodes[node])
         edge_tmp = random.choice(list(G_p.edges()))
-        print("G_p edge_tmp:", edge_tmp)
+        # print("G_p edge_tmp:", edge_tmp)
         try:
-            print("edge:", edge_tmp, "G_p random edge props:",
-                  G_p.edges[edge_tmp[0]][edge_tmp[1]])
+            # print("edge:", edge_tmp, "G_p random edge props:",
+                #   G_p.edges[edge_tmp[0]][edge_tmp[1]])
+            pass
         except:
             try:
-                print("edge:", edge_tmp, "G_p random edge props:",
-                  G_p.edges[edge_tmp[0], edge_tmp[1], 0])
+                # print("edge:", edge_tmp, "G_p random edge props:",
+                #   G_p.edges[edge_tmp[0], edge_tmp[1], 0])
+                pass
             except:
                 pass
 
@@ -1702,12 +1707,12 @@ def make_graphs_yuge(G_gt, G_p,
     rand_nodes_gt_set = set(rand_nodes_gt)
     control_points_gt = []
     for itmp,n in enumerate(rand_nodes_gt):
-        if verbose and (i % 20) == 0:
-            print ("control_point", itmp, ":", n, ":", G_gt_cp.nodes[n])
+        # if verbose and (i % 20) == 0:
+            # print ("control_point", itmp, ":", n, ":", G_gt_cp.nodes[n])
         u_x, u_y = G_gt_cp.nodes[n]['x'], G_gt_cp.nodes[n]['y']
         control_points_gt.append([n, u_x, u_y])
-    if verbose:
-        print("len control_points_gt:", len(control_points_gt))
+    # if verbose:
+        # print("len control_points_gt:", len(control_points_gt))
     # add travel time
     G_gt_cp = add_travel_time(G_gt_cp,
                               speed_key=speed_key,
@@ -1875,7 +1880,7 @@ def make_graphs_yuge(G_gt, G_p,
 
     ###############
     tf = time.time()
-    print("Time to run make_graphs_yuge in apls.py:", tf - t0, "seconds")
+    # print("Time to run make_graphs_yuge in apls.py:", tf - t0, "seconds")
 
     return G_gt_cp, G_p_cp, G_gt_cp_prime, G_p_cp_prime, \
         control_points_gt, control_points_prop, \
@@ -2076,8 +2081,8 @@ def path_sim_metric(all_pairs_lengths_gt, all_pairs_lengths_prop,
     else:
         C = diff_tot
 
-    print("Time to compute metric (score = ", C, ") for ", len(diffs),
-          "routes:", time.time() - t0, "seconds")
+    # print("Time to compute metric (score = ", C, ") for ", len(diffs),
+        #   "routes:", time.time() - t0, "seconds")
 
     return C, diffs, routes, diff_dic
 
@@ -2133,13 +2138,13 @@ def compute_apls_metric(all_pairs_lengths_gt_native,
     # return 0 if no paths
     if (len(list(all_pairs_lengths_gt_native.keys())) == 0) \
             or (len(list(all_pairs_lengths_prop_native.keys())) == 0):
-        print("len(all_pairs_lengths_gt_native.keys()) == 0)")
+        # print("len(all_pairs_lengths_gt_native.keys()) == 0)")
         return 0, 0, 0
 
     ####################
     # compute metric (gt to prop)
     # if verbose:
-    print("Compute metric (gt snapped onto prop)")
+    # print("Compute metric (gt snapped onto prop)")
     # control_nodes = all_pairs_lengths_gt_native.keys()
     control_nodes = [z[0] for z in control_points_gt]
     if verbose:
@@ -2177,7 +2182,7 @@ def compute_apls_metric(all_pairs_lengths_gt_native,
     ####################
     # compute metric (prop to gt)
     # if verbose:
-    print("Compute metric (prop snapped onto gt)")
+    # print("Compute metric (prop snapped onto gt)")
     t1 = time.time()
     # control_nodes = all_pairs_lengths_prop_native.keys()
     control_nodes = [z[0] for z in control_points_prop]
@@ -2216,7 +2221,7 @@ def compute_apls_metric(all_pairs_lengths_gt_native,
     ####################
     # Total
 
-    print("C_gt_onto_prop, C_prop_onto_gt:", C_gt_onto_prop, C_prop_onto_gt)
+    # print("C_gt_onto_prop, C_prop_onto_gt:", C_gt_onto_prop, C_prop_onto_gt)
     if (C_gt_onto_prop <= 0) or (C_prop_onto_gt <= 0) \
             or (np.isnan(C_gt_onto_prop)) or (np.isnan(C_prop_onto_gt)):
         C_tot = 0
@@ -2224,10 +2229,10 @@ def compute_apls_metric(all_pairs_lengths_gt_native,
         C_tot = scipy.stats.hmean([C_gt_onto_prop, C_prop_onto_gt])
         if np.isnan(C_tot):
             C_tot = 0
-    print("Total APLS Metric = Mean(", np.round(C_gt_onto_prop, 2), "+",
-          np.round(C_prop_onto_gt, 2),
-          ") =", np.round(C_tot, 2))
-    print("Total time to compute metric:", str(dt1 + dt2), "seconds")
+    # print("Total APLS Metric = Mean(", np.round(C_gt_onto_prop, 2), "+",
+        #   np.round(C_prop_onto_gt, 2),
+        #   ") =", np.round(C_tot, 2))
+    # print("Total time to compute metric:", str(dt1 + dt2), "seconds")
 
     return C_tot, C_gt_onto_prop, C_prop_onto_gt
 
@@ -2312,7 +2317,7 @@ def gather_files(test_method, truth_dir, prop_dir,
 
     ###################
     # Get ground truth and proposal graphs
-    print("Gathering files...")
+    # print("Gathering files...")
 
     ###################
     gt_list, gp_list, root_list, im_loc_list = [], [], [], []
@@ -2333,7 +2338,7 @@ def gather_files(test_method, truth_dir, prop_dir,
 
             # define values
             outroot = f.split('.')[0]
-            print(("outroot:", outroot))
+            # print(("outroot:", outroot))
             gt_file = os.path.join(truth_dir, f)
             print("gt_file:", gt_file)
             print(os.path.exists(gt_file))
@@ -2857,7 +2862,7 @@ def execute(output_name, gt_list, gp_list, root_list, im_loc_list=[],
             sp_length_buffer=0.05,
             use_pix_coords=False,
             allow_renaming=True,
-            verbose=True,
+            verbose=False,
             super_verbose=False):
     """
     Compute APLS for the input data in gt_list, gp_list
@@ -3519,14 +3524,14 @@ def execute(output_name, gt_list, gp_list, root_list, im_loc_list=[],
 
             #############
             t2 = time.time()
-            print("Total time to create graphs, compute metric, and plot:",
-                  t2-t0, "seconds")
+            # print("Total time to create graphs, compute metric, and plot:",
+                #   t2-t0, "seconds")
 
     # print and save total cost
-    print(("C_arr:", C_arr))
+    # print(("C_arr:", C_arr))
     tf = time.time()
-    print(("Time to compute metric:", tf - t0, "seconds"))
-    print(("N input images:", len(root_list)))
+    # print(("Time to compute metric:", tf - t0, "seconds"))
+    # print(("N input images:", len(root_list)))
     #df = pd.DataFrame(C_arr[1:], columns=C_arr[0])
     #df.to_csv(os.path.join(outdir_base2, 'scores.csv'))
     #print(("len df:", len(df)))
@@ -3634,7 +3639,7 @@ def main():
     args.prop_min_subgraph_length = 10  # GSD = 0.3
 
     # general settings
-    verbose = True
+    verbose = False
     super_verbose = False
 
     # Gather files

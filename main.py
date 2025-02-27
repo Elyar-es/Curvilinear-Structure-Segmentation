@@ -317,7 +317,7 @@ class Trainer:
                         
 
                         corr, comp, qual = topoloss4neurons.correctness_completeness_quality(
-                            pred_mask, label_mask, label_np, slack=self.config.correctness_slack
+                            pred_mask, label_mask, slack=self.config.correctness_slack
                         )
 
                         apls_score = 0
